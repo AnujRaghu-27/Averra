@@ -88,28 +88,37 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
   }
 
   /**
-   * Finds an account by either institutional email or role-specific ID (e.g. teacherId).
+   * Finds an account by either institutional email or role-specific ID (e.g. adminId, teacherId)
+   * across one role or an array of allowed roles.
    */
-  async function findByIdentifier(identifier, role) {
+  async function findByIdentifier(identifier, roleOrRoles) {
     const normalized = typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
     if (!normalized) {
       return null;
     }
 
-    const collectionKey = ROLE_COLLECTION_KEY[role];
-    const roleIdField = ROLE_UNIQUE_ID_FIELD[role];
-    if (!collectionKey || !roleIdField) {
-      return findByEmail(normalized, role);
-    }
+    const roles = Array.isArray(roleOrRoles) ? roleOrRoles : [roleOrRoles];
+    const accounts = await getAllAccounts();
 
-    const list = await getAccountsByRole(role);
-    return (
-      list.find(
+    for (const role of roles) {
+      const collectionKey = ROLE_COLLECTION_KEY[role];
+      const roleIdField = ROLE_UNIQUE_ID_FIELD[role];
+      if (!collectionKey || !roleIdField) {
+        continue;
+      }
+
+      const list = accounts[collectionKey] || [];
+      const match = list.find(
         (account) =>
           normalizeEmail(account.email) === normalized ||
           String(account[roleIdField] || '').trim().toLowerCase() === normalized
-      ) || null
-    );
+      );
+      if (match) {
+        return match;
+      }
+    }
+
+    return null;
   }
 
   async function findById(id) {

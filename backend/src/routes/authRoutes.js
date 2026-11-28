@@ -21,6 +21,20 @@ function createAuthRouter({ service = authService, authGuard = authenticate } = 
     });
   }
 
+  router.post(
+    '/institution/login',
+    asyncHandler(async (req, res) => {
+      const { identifier, email, password } = req.body || {};
+      const result = await service.loginInstitution({
+        identifier,
+        email,
+        password,
+      });
+
+      res.status(200).json(result);
+    })
+  );
+
   router.post('/admin/login', buildRoleLoginHandler(ROLES.ADMIN));
   router.post('/teacher/login', buildRoleLoginHandler(ROLES.TEACHER));
   router.post('/student/login', buildRoleLoginHandler(ROLES.STUDENT));

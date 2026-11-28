@@ -13,11 +13,13 @@ const { signAccessToken } = require('./tokenService');
 const DUMMY_BCRYPT_HASH =
   '$2b$12$C6UzMDM.H6dfI/f/IKcEeO6q8xM8w7gY9aG1d2F3h4J5k6L7m8N9O';
 
+const INSTITUTION_ROLES = Object.freeze([ROLES.ADMIN, ROLES.TEACHER]);
+
 function createAuthService({
   store = accountStore,
   revocationStore = tokenRevocationStore,
 } = {}) {
-  async function loginWithRole({ identifier, email, password, expectedRole }) {
+  async function authenticateAccount({ identifier, email, password, allowedRoles }) {
     const rawIdentifier = typeof identifier === 'string' ? identifier : email;
     const trimmedIdentifier =
       typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '';
@@ -30,11 +32,7 @@ function createAuthService({
       );
     }
 
-    if (!Object.values(ROLES).includes(expectedRole)) {
-      throw new AppError('Invalid login role specified.', 400, 'INVALID_ROLE');
-    }
-
-    const account = await store.findByIdentifier(trimmedIdentifier, expectedRole);
+    const account = await store.findByIdentifier(trimmedIdentifier, allowedRoles);
     const hashToCompare = account ? account.passwordHash : DUMMY_BCRYPT_HASH;
     const isPasswordValid = await verifyPassword(password, hashToCompare);
 
@@ -64,8 +62,33 @@ function createAuthService({
     return {
       token,
       user: sanitizeAccount(updatedAccount),
-      requiresPasswordChange: Boolean(updatedAccount.mustChangePassword),
+      requiresPasswordChange:
+        updatedAccount.role === ROLES.TEACHER
+          ? Boolean(updatedAccount.mustChangePassword)
+          : false,
     };
+  }
+
+  async function loginWithRole({ identifier, email, password, expectedRole }) {
+    if (!Object.values(ROLES).includes(expectedRole)) {
+      throw new AppError('Invalid login role specified.', 400, 'INVALID_ROLE');
+    }
+
+    return authenticateAccount({
+      identifier,
+      email,
+      password,
+      allowedRoles: [expectedRole],
+    });
+  }
+
+  async function loginInstitution({ identifier, email, password }) {
+    return authenticateAccount({
+      identifier,
+      email,
+      password,
+      allowedRoles: INSTITUTION_ROLES,
+    });
   }
 
   async function changePassword({
@@ -145,6 +168,7 @@ function createAuthService({
 
   return {
     loginWithRole,
+    loginInstitution,
     changePassword,
     logout,
   };
