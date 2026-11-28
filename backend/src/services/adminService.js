@@ -1,0 +1,183 @@
+const { AppError } = require('../middleware/errorHandler');
+const {
+  ACCOUNT_STATUS,
+  ROLES,
+  createStudentRecord,
+  createTeacherRecord,
+  sanitizeAccount,
+} = require('../models/accountModel');
+const { accountStore } = require('../storage/accountStore');
+const { hashPassword } = require('./passwordService');
+
+function createAdminService({ store = accountStore } = {}) {
+  async function getDashboardSummary(adminUser) {
+    const accounts = await store.getAllAccounts();
+    return {
+      admin: adminUser,
+      summary: {
+        admins: accounts.admins.length,
+        teachers: accounts.teachers.length,
+        students: accounts.students.length,
+      },
+    };
+  }
+
+  async function listAccounts({ role = null } = {}) {
+    if (role && ![ROLES.TEACHER, ROLES.STUDENT].includes(role)) {
+      throw new AppError(
+        'Role filter must be either teacher or student.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const accounts = await store.getAllAccounts();
+    const teachers = accounts.teachers.map(sanitizeAccount);
+    const students = accounts.students.map(sanitizeAccount);
+
+    if (role === ROLES.TEACHER) {
+      return { accounts: teachers };
+    }
+    if (role === ROLES.STUDENT) {
+      return { accounts: students };
+    }
+
+    return {
+      accounts: [...teachers, ...students],
+    };
+  }
+
+  async function createManagedAccount({ role, name, roleId, email, password }) {
+    if (![ROLES.TEACHER, ROLES.STUDENT].includes(role)) {
+      throw new AppError(
+        'Admin can only create teacher or student accounts.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof roleId !== 'string' ||
+      !roleId.trim() ||
+      typeof email !== 'string' ||
+      !email.trim() ||
+      typeof password !== 'string' ||
+      password.length < 8
+    ) {
+      throw new AppError(
+        'Name, ID, institutional email, and a password of at least 8 characters are required.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const passwordHash = await hashPassword(password);
+    const record =
+      role === ROLES.TEACHER
+        ? createTeacherRecord({
+            name,
+            teacherId: roleId,
+            email,
+            passwordHash,
+            status: ACCOUNT_STATUS.ACTIVE,
+            mustChangePassword: true,
+          })
+        : createStudentRecord({
+            name,
+            studentId: roleId,
+            email,
+            passwordHash,
+            status: ACCOUNT_STATUS.ACTIVE,
+            mustChangePassword: true,
+          });
+
+    try {
+      const created = await store.createAccount(role, record);
+      return { account: sanitizeAccount(created) };
+    } catch (error) {
+      if (error.code === 'DUPLICATE_EMAIL' || error.code === 'DUPLICATE_ROLE_ID') {
+        throw new AppError(error.message, 409, error.code);
+      }
+      throw error;
+    }
+  }
+
+  async function updateAccountStatus({ accountId, status }) {
+    if (![ACCOUNT_STATUS.ACTIVE, ACCOUNT_STATUS.INACTIVE].includes(status)) {
+      throw new AppError(
+        'Account status must be active or inactive.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const existing = await store.findById(accountId);
+    if (!existing) {
+      throw new AppError('Account not found.', 404, 'ACCOUNT_NOT_FOUND');
+    }
+
+    if (existing.role === ROLES.ADMIN) {
+      throw new AppError(
+        'Admin account status cannot be modified through this endpoint.',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const updated = await store.updateAccount(accountId, (account) => ({
+      ...account,
+      status,
+    }));
+
+    return { account: sanitizeAccount(updated) };
+  }
+
+  async function resetAccountPassword({ accountId, newPassword }) {
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      throw new AppError(
+        'New temporary password must be at least 8 characters.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const existing = await store.findById(accountId);
+    if (!existing) {
+      throw new AppError('Account not found.', 404, 'ACCOUNT_NOT_FOUND');
+    }
+
+    if (existing.role === ROLES.ADMIN) {
+      throw new AppError(
+        'Admin password cannot be reset through this endpoint.',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    const updated = await store.updateAccount(accountId, (account) => ({
+      ...account,
+      passwordHash: nextHash,
+      mustChangePassword: true,
+    }));
+
+    return { account: sanitizeAccount(updated) };
+  }
+
+  return {
+    getDashboardSummary,
+    listAccounts,
+    createManagedAccount,
+    updateAccountStatus,
+    resetAccountPassword,
+  };
+}
+
+const adminService = createAdminService();
+
+module.exports = {
+  createAdminService,
+  adminService,
+};

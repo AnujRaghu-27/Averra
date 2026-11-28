@@ -1,0 +1,80 @@
+const express = require('express');
+const { authenticate, authorizeRoles } = require('../middleware/authMiddleware');
+const { asyncHandler } = require('../middleware/errorHandler');
+const { ROLES } = require('../models/accountModel');
+const { adminService } = require('../services/adminService');
+
+function createAdminRouter({
+  service = adminService,
+  authGuard = authenticate,
+  roleGuard = authorizeRoles,
+} = {}) {
+  const router = express.Router();
+
+  // Every Admin endpoint enforces valid JWT authentication + verified Admin role on the backend.
+  router.use(authGuard, roleGuard(ROLES.ADMIN));
+
+  router.get(
+    '/dashboard',
+    asyncHandler(async (req, res) => {
+      const result = await service.getDashboardSummary(req.user);
+      res.status(200).json(result);
+    })
+  );
+
+  router.get(
+    '/accounts',
+    asyncHandler(async (req, res) => {
+      const { role } = req.query || {};
+      const result = await service.listAccounts({ role: role || null });
+      res.status(200).json(result);
+    })
+  );
+
+  router.post(
+    '/accounts',
+    asyncHandler(async (req, res) => {
+      const { role, name, roleId, teacherId, studentId, email, password } = req.body || {};
+      const resolvedRoleId = roleId ?? teacherId ?? studentId;
+      const result = await service.createManagedAccount({
+        role,
+        name,
+        roleId: resolvedRoleId,
+        email,
+        password,
+      });
+      res.status(201).json(result);
+    })
+  );
+
+  router.patch(
+    '/accounts/:id/status',
+    asyncHandler(async (req, res) => {
+      const { status } = req.body || {};
+      const result = await service.updateAccountStatus({
+        accountId: req.params.id,
+        status,
+      });
+      res.status(200).json(result);
+    })
+  );
+
+  router.post(
+    '/accounts/:id/reset-password',
+    asyncHandler(async (req, res) => {
+      const { newPassword } = req.body || {};
+      const result = await service.resetAccountPassword({
+        accountId: req.params.id,
+        newPassword,
+      });
+      res.status(200).json(result);
+    })
+  );
+
+  return router;
+}
+
+module.exports = {
+  createAdminRouter,
+  adminRouter: createAdminRouter(),
+};
