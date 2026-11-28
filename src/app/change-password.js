@@ -19,7 +19,7 @@ import { useAuth } from '../context/AuthContext';
 
 export default function ChangePasswordScreen() {
   const router = useRouter();
-  const { session, isRestoring, completePasswordChange, signOut } = useAuth();
+  const { session, adminSession, isRestoring, completePasswordChange, signOut } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
@@ -36,6 +36,10 @@ export default function ChangePasswordScreen() {
         <ActivityIndicator size="large" color={COLORS.primary} />
       </SafeAreaView>
     );
+  }
+
+  if (adminSession?.user?.role === 'admin') {
+    return <Redirect href="/admin-portal/dashboard" />;
   }
 
   if (!session || session.user?.role !== 'teacher') {
