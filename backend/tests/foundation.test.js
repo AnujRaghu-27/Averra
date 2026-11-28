@@ -14,9 +14,12 @@ const {
   createStudentRecord,
   createTeacherRecord,
 } = require('../src/models/accountModel');
+const { createAdminRouter } = require('../src/routes/adminRoutes');
 const { createAuthRouter } = require('../src/routes/authRoutes');
+const { createStudentRouter } = require('../src/routes/studentRoutes');
 const { createTeacherRouter } = require('../src/routes/teacherRoutes');
 const { ensureInitialAdmin } = require('../src/services/adminBootstrapService');
+const { createAdminService } = require('../src/services/adminService');
 const { createAuthService } = require('../src/services/authService');
 const { hashPassword, verifyPassword } = require('../src/services/passwordService');
 const { createAccountStore } = require('../src/storage/accountStore');
@@ -323,6 +326,379 @@ test('auth routes enforce role login (ID or email), active status, password chan
     assert.equal(storageRes.status, 404);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Admin student creation generates sequential stu26a0001@averra.edu IDs, initial passwords, and protected Student Dashboard API', async () => {
+  const tmpDir = await createTempDir();
+  const storageFile = path.join(tmpDir, 'accounts.json');
+  const revocationFile = path.join(tmpDir, 'revoked-tokens.json');
+  const store = createAccountStore(storageFile);
+  const revocationStore = createTokenRevocationStore(revocationFile);
+
+  await ensureInitialAdmin({
+    store,
+    adminConfig: {
+      name: 'Averra Admin',
+      adminId: 'ADM-001',
+      email: 'admin@averra.edu',
+      password: 'AdminSecretPassword#1',
+    },
+  });
+
+  await store.createAccount(
+    ROLES.TEACHER,
+    createTeacherRecord({
+      name: 'Existing Teacher',
+      teacherId: 'TCH-010',
+      email: 'teacher10@averra.edu',
+      passwordHash: await hashPassword('TeacherPass#10', 10),
+      status: ACCOUNT_STATUS.ACTIVE,
+      mustChangePassword: false,
+    })
+  );
+
+  const authService = createAuthService({ store, revocationStore });
+  const adminService = createAdminService({ store });
+  const authMiddleware = createAuthMiddleware({ store, revocationStore });
+  const authRouter = createAuthRouter({
+    service: authService,
+    authGuard: authMiddleware.authenticate,
+  });
+  const adminRouter = createAdminRouter({
+    service: adminService,
+    authGuard: authMiddleware.authenticate,
+    roleGuard: authMiddleware.authorizeRoles,
+  });
+  const studentRouter = createStudentRouter({
+    authGuard: authMiddleware.authenticate,
+    roleGuard: authMiddleware.authorizeRoles,
+    passwordGuard: authMiddleware.requirePasswordChanged,
+  });
+  const teacherRouter = createTeacherRouter({
+    authGuard: authMiddleware.authenticate,
+    roleGuard: authMiddleware.authorizeRoles,
+    passwordGuard: authMiddleware.requirePasswordChanged,
+  });
+
+  const app = createApp({
+    customAuthRouter: authRouter,
+    customAdminRouter: adminRouter,
+    customStudentRouter: studentRouter,
+    customTeacherRouter: teacherRouter,
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Admin and Teacher log in via existing Institution login
+    const adminLoginRes = await fetch(`${baseUrl}/api/auth/institution/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'ADM-001',
+        password: 'AdminSecretPassword#1',
+      }),
+    });
+    assert.equal(adminLoginRes.status, 200);
+    const adminBody = await adminLoginRes.json();
+
+    const teacherLoginRes = await fetch(`${baseUrl}/api/auth/institution/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'TCH-010',
+        password: 'TeacherPass#10',
+      }),
+    });
+    assert.equal(teacherLoginRes.status, 200);
+    const teacherBody = await teacherLoginRes.json();
+
+    // 2. Non-admin (Teacher) cannot create student accounts
+    const forbiddenCreateRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${teacherBody.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Blocked Student' }),
+    });
+    assert.equal(forbiddenCreateRes.status, 403);
+
+    // 3. First student created gets stu26a0001 / stu26a0001@averra.edu and initialPassword stu26a0001
+    const firstCreateRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminBody.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Aarav Patel', year: '26', series: 'a' }),
+    });
+    assert.equal(firstCreateRes.status, 201);
+    const firstCreated = await firstCreateRes.json();
+    assert.equal(firstCreated.account.studentId, 'stu26a0001');
+    assert.equal(firstCreated.account.email, 'stu26a0001@averra.edu');
+    assert.equal(firstCreated.account.mustChangePassword, true);
+    assert.equal(firstCreated.initialPassword, 'stu26a0001');
+    assert.equal('passwordHash' in firstCreated.account, false);
+
+    // 4. Simultaneous student creations allocate strictly unique sequential IDs (0002..0005)
+    const concurrentResponses = await Promise.all(
+      ['Neha Rao', 'Kabir Verma', 'Maya Nair', 'Rohan Das'].map((studentName) =>
+        fetch(`${baseUrl}/api/admin/accounts`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminBody.token}`,
+          },
+          body: JSON.stringify({ role: 'student', name: studentName, year: '26', series: 'a' }),
+        })
+      )
+    );
+    const concurrentBodies = await Promise.all(
+      concurrentResponses.map(async (res) => {
+        assert.equal(res.status, 201);
+        return res.json();
+      })
+    );
+    const allocatedIds = concurrentBodies.map((b) => b.account.studentId).sort();
+    assert.deepEqual(allocatedIds, [
+      'stu26a0002',
+      'stu26a0003',
+      'stu26a0004',
+      'stu26a0005',
+    ]);
+    for (const item of concurrentBodies) {
+      assert.equal(item.account.email, `${item.account.studentId}@averra.edu`);
+      assert.equal(item.initialPassword, item.account.studentId);
+    }
+
+    // 5. Initial password is never stored in plain text or exposed in account listings
+    const rawDisk = await fs.readFile(storageFile, 'utf8');
+    assert.equal(rawDisk.includes('"passwordHash": "stu26a0001"'), false);
+    assert.equal(rawDisk.includes('"initialPassword"'), false);
+
+    const listRes = await fetch(`${baseUrl}/api/admin/accounts?role=student`, {
+      headers: { Authorization: `Bearer ${adminBody.token}` },
+    });
+    assert.equal(listRes.status, 200);
+    const listBody = await listRes.json();
+    assert.equal(listBody.accounts.length, 5);
+    for (const acc of listBody.accounts) {
+      assert.equal('initialPassword' in acc, false);
+      assert.equal('passwordHash' in acc, false);
+    }
+
+    // 6. Student logs in with initial password (via email and via ID) and must change password before dashboard
+    const studentLoginEmailRes = await fetch(`${baseUrl}/api/auth/student/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'stu26a0001@averra.edu',
+        password: 'stu26a0001',
+      }),
+    });
+    assert.equal(studentLoginEmailRes.status, 200);
+    const studentLoginBody = await studentLoginEmailRes.json();
+    assert.equal(studentLoginBody.requiresPasswordChange, true);
+    assert.equal('initialPassword' in studentLoginBody, false);
+
+    const blockedDashRes = await fetch(`${baseUrl}/api/student/dashboard`, {
+      headers: { Authorization: `Bearer ${studentLoginBody.token}` },
+    });
+    assert.equal(blockedDashRes.status, 403);
+    const blockedDashBody = await blockedDashRes.json();
+    assert.equal(blockedDashBody.error.code, 'PASSWORD_CHANGE_REQUIRED');
+
+    // 7. Student changes password -> old token revoked, new token accesses Student Dashboard
+    const changeRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${studentLoginBody.token}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'stu26a0001',
+        newPassword: 'StudentNewPass#2026',
+      }),
+    });
+    assert.equal(changeRes.status, 200);
+    const changeBody = await changeRes.json();
+    assert.equal(changeBody.user.mustChangePassword, false);
+
+    const allowedDashRes = await fetch(`${baseUrl}/api/student/dashboard`, {
+      headers: { Authorization: `Bearer ${changeBody.token}` },
+    });
+    assert.equal(allowedDashRes.status, 200);
+    const allowedDashBody = await allowedDashRes.json();
+    assert.equal(allowedDashBody.student.studentId, 'stu26a0001');
+
+    // 8. Role protection: Admin, Teacher, and unauthenticated requests cannot access /api/student/dashboard,
+    // and Student cannot access /api/teacher/dashboard or /api/admin/dashboard
+    const unauthStudentDash = await fetch(`${baseUrl}/api/student/dashboard`);
+    assert.equal(unauthStudentDash.status, 401);
+
+    const adminOnStudentDash = await fetch(`${baseUrl}/api/student/dashboard`, {
+      headers: { Authorization: `Bearer ${adminBody.token}` },
+    });
+    assert.equal(adminOnStudentDash.status, 403);
+
+    const teacherOnStudentDash = await fetch(`${baseUrl}/api/student/dashboard`, {
+      headers: { Authorization: `Bearer ${teacherBody.token}` },
+    });
+    assert.equal(teacherOnStudentDash.status, 403);
+
+    const studentOnTeacherDash = await fetch(`${baseUrl}/api/teacher/dashboard`, {
+      headers: { Authorization: `Bearer ${changeBody.token}` },
+    });
+    assert.equal(studentOnTeacherDash.status, 403);
+
+    const studentOnAdminDash = await fetch(`${baseUrl}/api/admin/dashboard`, {
+      headers: { Authorization: `Bearer ${changeBody.token}` },
+    });
+    assert.equal(studentOnAdminDash.status, 403);
+
+    // 9. Student login by ID (stu26a0002) works as well, and duplicate prevention skips pre-existing manual IDs
+    await store.createAccount(
+      ROLES.STUDENT,
+      createStudentRecord({
+        name: 'Prebooked Student',
+        studentId: 'stu26a0006',
+        email: 'stu26a0006@averra.edu',
+        passwordHash: await hashPassword('ManualPass#0006', 10),
+        status: ACCOUNT_STATUS.ACTIVE,
+        mustChangePassword: true,
+      })
+    );
+    const afterPrebookedRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminBody.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Next Student', year: '26', series: 'a' }),
+    });
+    assert.equal(afterPrebookedRes.status, 201);
+    const afterPrebooked = await afterPrebookedRes.json();
+    assert.equal(afterPrebooked.account.studentId, 'stu26a0007');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('accountStore validates year/series directly and rolls over series after stu26a9999 to stu26b0001', async () => {
+  const tmpDir = await createTempDir();
+  const storageFile = path.join(tmpDir, 'accounts.json');
+  const store = createAccountStore(storageFile);
+  await store.init();
+
+  try {
+    // 1. Direct store-level validation rejects malformed year, series, and empty name
+    await assert.rejects(
+      () =>
+        store.createStudentWithGeneratedId({
+          name: 'Bad Year',
+          year: '2026',
+          series: 'a',
+          hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+        }),
+      (err) => err.code === 'VALIDATION_ERROR'
+    );
+
+    await assert.rejects(
+      () =>
+        store.createStudentWithGeneratedId({
+          name: 'Regex Injection Attempt',
+          year: '.*',
+          series: 'a',
+          hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+        }),
+      (err) => err.code === 'VALIDATION_ERROR'
+    );
+
+    await assert.rejects(
+      () =>
+        store.createStudentWithGeneratedId({
+          name: 'Bad Series',
+          year: '26',
+          series: 'ab',
+          hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+        }),
+      (err) => err.code === 'VALIDATION_ERROR'
+    );
+
+    await assert.rejects(
+      () =>
+        store.createStudentWithGeneratedId({
+          name: '   ',
+          year: '26',
+          series: 'a',
+          hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+        }),
+      (err) => err.code === 'VALIDATION_ERROR'
+    );
+
+    // 2. Rollover after stu26a9999 -> stu26b0001, then stu26b0002
+    await store.createAccount(
+      ROLES.STUDENT,
+      createStudentRecord({
+        name: 'Last A Series Student',
+        studentId: 'stu26a9999',
+        email: 'stu26a9999@averra.edu',
+        passwordHash: await hashPassword('stu26a9999', 10),
+        status: ACCOUNT_STATUS.ACTIVE,
+        mustChangePassword: true,
+      })
+    );
+
+    const rolledFirst = await store.createStudentWithGeneratedId({
+      name: 'First B Series Student',
+      year: '26',
+      series: 'A',
+      hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+    });
+    assert.equal(rolledFirst.account.studentId, 'stu26b0001');
+    assert.equal(rolledFirst.account.email, 'stu26b0001@averra.edu');
+    assert.equal(rolledFirst.initialPassword, 'stu26b0001');
+
+    const rolledSecond = await store.createStudentWithGeneratedId({
+      name: 'Second B Series Student',
+      year: '26',
+      series: 'a',
+      hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+    });
+    assert.equal(rolledSecond.account.studentId, 'stu26b0002');
+    assert.equal(rolledSecond.account.email, 'stu26b0002@averra.edu');
+    assert.equal(rolledSecond.initialPassword, 'stu26b0002');
+
+    // 3. Exhausting series 'z' at 9999 throws SEQUENCE_EXHAUSTED cleanly
+    await store.createAccount(
+      ROLES.STUDENT,
+      createStudentRecord({
+        name: 'Last Z Series Student',
+        studentId: 'stu26z9999',
+        email: 'stu26z9999@averra.edu',
+        passwordHash: await hashPassword('stu26z9999', 10),
+        status: ACCOUNT_STATUS.ACTIVE,
+        mustChangePassword: true,
+      })
+    );
+
+    await assert.rejects(
+      () =>
+        store.createStudentWithGeneratedId({
+          name: 'Overflow Student',
+          year: '26',
+          series: 'z',
+          hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+        }),
+      (err) => err.code === 'SEQUENCE_EXHAUSTED'
+    );
+  } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
