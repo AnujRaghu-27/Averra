@@ -2,12 +2,14 @@ const { AppError } = require('../middleware/errorHandler');
 const {
   ACCOUNT_STATUS,
   ROLES,
-  createStudentRecord,
   createTeacherRecord,
   sanitizeAccount,
 } = require('../models/accountModel');
 const { accountStore } = require('../storage/accountStore');
 const { hashPassword } = require('./passwordService');
+
+const STUDENT_YEAR_PATTERN = /^\d{2}$/;
+const STUDENT_SERIES_PATTERN = /^[a-z]$/i;
 
 function createAdminService({ store = accountStore } = {}) {
   async function getDashboardSummary(adminUser) {
@@ -47,7 +49,15 @@ function createAdminService({ store = accountStore } = {}) {
     };
   }
 
-  async function createManagedAccount({ role, name, roleId, email, password }) {
+  async function createManagedAccount({
+    role,
+    name,
+    roleId,
+    email,
+    password,
+    year,
+    series,
+  }) {
     if (![ROLES.TEACHER, ROLES.STUDENT].includes(role)) {
       throw new AppError(
         'Admin can only create teacher or student accounts.',
@@ -56,9 +66,43 @@ function createAdminService({ store = accountStore } = {}) {
       );
     }
 
+    if (typeof name !== 'string' || !name.trim()) {
+      throw new AppError('Account holder name is required.', 400, 'VALIDATION_ERROR');
+    }
+
+    if (role === ROLES.STUDENT) {
+      const resolvedYear =
+        year !== undefined && year !== null && String(year).trim() !== ''
+          ? String(year).trim()
+          : String(new Date().getFullYear()).slice(-2);
+      const resolvedSeries =
+        series !== undefined && series !== null && String(series).trim() !== ''
+          ? String(series).trim().toLowerCase()
+          : 'a';
+
+      if (!STUDENT_YEAR_PATTERN.test(resolvedYear)) {
+        throw new AppError('Student registration year must be 2 digits.', 400, 'VALIDATION_ERROR');
+      }
+
+      if (!STUDENT_SERIES_PATTERN.test(resolvedSeries)) {
+        throw new AppError('Student series identifier must be a single letter (a-z).', 400, 'VALIDATION_ERROR');
+      }
+
+      const { account, initialPassword } = await store.createStudentWithGeneratedId({
+        name,
+        year: resolvedYear,
+        series: resolvedSeries,
+        status: ACCOUNT_STATUS.ACTIVE,
+        hashPasswordFn: hashPassword,
+      });
+
+      return {
+        account: sanitizeAccount(account),
+        initialPassword,
+      };
+    }
+
     if (
-      typeof name !== 'string' ||
-      !name.trim() ||
       typeof roleId !== 'string' ||
       !roleId.trim() ||
       typeof email !== 'string' ||
@@ -74,24 +118,14 @@ function createAdminService({ store = accountStore } = {}) {
     }
 
     const passwordHash = await hashPassword(password);
-    const record =
-      role === ROLES.TEACHER
-        ? createTeacherRecord({
-            name,
-            teacherId: roleId,
-            email,
-            passwordHash,
-            status: ACCOUNT_STATUS.ACTIVE,
-            mustChangePassword: true,
-          })
-        : createStudentRecord({
-            name,
-            studentId: roleId,
-            email,
-            passwordHash,
-            status: ACCOUNT_STATUS.ACTIVE,
-            mustChangePassword: true,
-          });
+    const record = createTeacherRecord({
+      name,
+      teacherId: roleId,
+      email,
+      passwordHash,
+      status: ACCOUNT_STATUS.ACTIVE,
+      mustChangePassword: true,
+    });
 
     try {
       const created = await store.createAccount(role, record);

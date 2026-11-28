@@ -34,7 +34,8 @@ function createAdminRouter({
   router.post(
     '/accounts',
     asyncHandler(async (req, res) => {
-      const { role, name, roleId, teacherId, studentId, email, password } = req.body || {};
+      const { role, name, roleId, teacherId, studentId, email, password, year, series } =
+        req.body || {};
       const resolvedRoleId = roleId ?? teacherId ?? studentId;
       const result = await service.createManagedAccount({
         role,
@@ -42,6 +43,8 @@ function createAdminRouter({
         roleId: resolvedRoleId,
         email,
         password,
+        year,
+        series,
       });
       res.status(201).json(result);
     })
