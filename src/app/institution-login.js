@@ -19,9 +19,9 @@ import PasswordField from '../components/PasswordField';
 import { COLORS, RADII, SPACING } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
 
-export default function TeacherLoginScreen() {
+export default function InstitutionLoginScreen() {
   const router = useRouter();
-  const { session, isRestoring, signInTeacher } = useAuth();
+  const { session, adminSession, isRestoring, signInInstitution } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
@@ -39,6 +39,10 @@ export default function TeacherLoginScreen() {
         <ActivityIndicator size="large" color={COLORS.primary} />
       </SafeAreaView>
     );
+  }
+
+  if (adminSession?.user?.role === 'admin') {
+    return <Redirect href="/admin-portal/dashboard" />;
   }
 
   if (session?.user?.role === 'teacher') {
@@ -67,7 +71,7 @@ export default function TeacherLoginScreen() {
 
     const trimmedIdentifier = identifier.trim();
     if (!trimmedIdentifier || !password) {
-      setErrorMessage('Please enter your Teacher ID or institutional email and password.');
+      setErrorMessage('Please enter your ID or institutional email and password.');
       return;
     }
 
@@ -75,12 +79,14 @@ export default function TeacherLoginScreen() {
     setIsSubmitting(true);
 
     try {
-      const nextSession = await signInTeacher({
+      const result = await signInInstitution({
         identifier: trimmedIdentifier,
         password,
       });
 
-      if (nextSession.requiresPasswordChange) {
+      if (result.role === 'admin') {
+        router.replace('/admin-portal/dashboard');
+      } else if (result.requiresPasswordChange) {
         router.replace('/change-password');
       } else {
         router.replace('/teacher-dashboard');
@@ -139,7 +145,10 @@ export default function TeacherLoginScreen() {
             <AverraLogo compact={isCompact} />
 
             <Text style={[styles.heading, isCompact && styles.headingCompact]}>
-              Welcome Back, Teacher
+              Institution Login
+            </Text>
+            <Text style={styles.subtext}>
+              Sign in with your institutional ID or email.
             </Text>
           </View>
 
@@ -151,7 +160,7 @@ export default function TeacherLoginScreen() {
             ) : null}
 
             <View style={styles.fieldGroup}>
-              <Text style={styles.label}>Teacher ID or Institutional Email</Text>
+              <Text style={styles.label}>ID or Institutional Email</Text>
               <View
                 style={[
                   styles.inputWrapper,
@@ -168,7 +177,7 @@ export default function TeacherLoginScreen() {
                       setErrorMessage('');
                     }
                   }}
-                  placeholder="TCH-101 or teacher@averra.edu"
+                  placeholder="Enter ID or institutional email"
                   placeholderTextColor={COLORS.textMuted}
                   keyboardType="email-address"
                   autoCapitalize="none"
@@ -214,7 +223,7 @@ export default function TeacherLoginScreen() {
               <View style={styles.infoBanner}>
                 <Text style={styles.infoTitle}>Password Reset Policy</Text>
                 <Text style={styles.infoText}>
-                  Teachers must contact the institution Admin to reset their password.
+                  Please contact your institution Admin to reset your password.
                 </Text>
               </View>
             ) : null}
@@ -346,6 +355,12 @@ const styles = StyleSheet.create({
   headingCompact: {
     marginTop: SPACING.md,
     fontSize: 25,
+  },
+  subtext: {
+    marginTop: SPACING.xs + 2,
+    fontSize: 15,
+    lineHeight: 22,
+    color: COLORS.textSecondary,
   },
   formSection: {
     width: '100%',

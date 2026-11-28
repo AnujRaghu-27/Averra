@@ -8,7 +8,7 @@ import { useAuth } from '../context/AuthContext';
 
 export default function WelcomeScreen() {
   const router = useRouter();
-  const { session, isRestoring } = useAuth();
+  const { session, adminSession, isRestoring } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
@@ -19,6 +19,10 @@ export default function WelcomeScreen() {
         <ActivityIndicator size="large" color={COLORS.primary} />
       </SafeAreaView>
     );
+  }
+
+  if (adminSession?.user?.role === 'admin') {
+    return <Redirect href="/admin-portal/dashboard" />;
   }
 
   if (session?.user?.role === 'teacher') {
@@ -65,7 +69,7 @@ export default function WelcomeScreen() {
               title="Continue as Teacher"
               badgeLabel="T"
               variant="primary"
-              onPress={() => router.push('/teacher-login')}
+              onPress={() => router.push('/institution-login')}
             />
 
             <RoleButton
