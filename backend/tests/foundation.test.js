@@ -206,12 +206,12 @@ test('auth routes enforce role login (ID or email), active status, password chan
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. Admin login succeeds and never returns passwordHash
-    const adminRes = await fetch(`${baseUrl}/api/auth/admin/login`, {
+    // 1. Institution login supports Admin (by ID or email) and never returns passwordHash
+    const adminRes = await fetch(`${baseUrl}/api/auth/institution/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'admin@averra.edu',
+        identifier: 'ADM-001',
         password: 'AdminSecretPassword#1',
       }),
     });
@@ -219,10 +219,11 @@ test('auth routes enforce role login (ID or email), active status, password chan
     const adminBody = await adminRes.json();
     assert.ok(adminBody.token);
     assert.equal(adminBody.user.role, ROLES.ADMIN);
+    assert.equal(adminBody.requiresPasswordChange, false);
     assert.equal('passwordHash' in adminBody.user, false);
 
-    // 2. Teacher login via Teacher ID returns requiresPasswordChange=true and blocks /api/teacher/dashboard
-    const teacherRes = await fetch(`${baseUrl}/api/auth/teacher/login`, {
+    // 2. Institution login supports Teacher ID and returns requiresPasswordChange=true
+    const teacherRes = await fetch(`${baseUrl}/api/auth/institution/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
