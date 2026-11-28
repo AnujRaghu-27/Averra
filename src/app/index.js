@@ -1,15 +1,33 @@
-import { useRouter } from 'expo-router';
-import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Redirect, useRouter } from 'expo-router';
+import { ActivityIndicator, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AverraLogo from '../components/AverraLogo';
 import RoleButton from '../components/RoleButton';
 import { COLORS, RADII, SPACING } from '../constants/theme';
+import { useAuth } from '../context/AuthContext';
 
 export default function WelcomeScreen() {
   const router = useRouter();
+  const { session, isRestoring } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
+
+  if (isRestoring) {
+    return (
+      <SafeAreaView style={styles.loadingContainer} edges={['top', 'bottom']}>
+        <ActivityIndicator size="large" color={COLORS.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  if (session?.user?.role === 'teacher') {
+    return (
+      <Redirect
+        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
+      />
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -63,6 +81,12 @@ export default function WelcomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,

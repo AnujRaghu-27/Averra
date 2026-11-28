@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,24 +15,82 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AverraLogo from '../components/AverraLogo';
+import PasswordField from '../components/PasswordField';
 import { COLORS, RADII, SPACING } from '../constants/theme';
+import { useAuth } from '../context/AuthContext';
 
 export default function TeacherLoginScreen() {
   const router = useRouter();
+  const { session, isRestoring, signInTeacher } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
 
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [focusedField, setFocusedField] = useState(null);
+  const [showForgotInfo, setShowForgotInfo] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  if (isRestoring) {
+    return (
+      <SafeAreaView style={styles.loadingContainer} edges={['top', 'bottom']}>
+        <ActivityIndicator size="large" color={COLORS.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  if (session?.user?.role === 'teacher') {
+    return (
+      <Redirect
+        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
+      />
+    );
+  }
 
   const handleBack = () => {
+    if (isSubmitting) {
+      return;
+    }
     if (router.canGoBack()) {
       router.back();
     } else {
       router.replace('/');
+    }
+  };
+
+  const handleLogin = async () => {
+    if (isSubmitting) {
+      return;
+    }
+
+    const trimmedIdentifier = identifier.trim();
+    if (!trimmedIdentifier || !password) {
+      setErrorMessage('Please enter your Teacher ID or institutional email and password.');
+      return;
+    }
+
+    setErrorMessage('');
+    setIsSubmitting(true);
+
+    try {
+      const nextSession = await signInTeacher({
+        identifier: trimmedIdentifier,
+        password,
+      });
+
+      if (nextSession.requiresPasswordChange) {
+        router.replace('/change-password');
+      } else {
+        router.replace('/teacher-dashboard');
+      }
+    } catch (error) {
+      setErrorMessage(
+        error?.message || 'Unable to sign in right now. Please try again.'
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -57,6 +116,7 @@ export default function TeacherLoginScreen() {
           <View style={styles.topRow}>
             <Pressable
               onPress={handleBack}
+              disabled={isSubmitting}
               accessibilityRole="button"
               accessibilityLabel="Back to Welcome Screen"
               style={({ pressed }) => [
@@ -84,100 +144,100 @@ export default function TeacherLoginScreen() {
           </View>
 
           <View style={styles.formSection}>
+            {errorMessage ? (
+              <View style={styles.errorBanner} accessibilityLiveRegion="polite">
+                <Text style={styles.errorText}>{errorMessage}</Text>
+              </View>
+            ) : null}
+
             <View style={styles.fieldGroup}>
-              <Text style={styles.label}>Email</Text>
+              <Text style={styles.label}>Teacher ID or Institutional Email</Text>
               <View
                 style={[
                   styles.inputWrapper,
-                  focusedField === 'email' && styles.inputWrapperFocused,
+                  focusedField === 'identifier' && styles.inputWrapperFocused,
+                  isSubmitting && styles.inputWrapperDisabled,
                 ]}
               >
                 <TextInput
                   style={styles.input}
-                  value={email}
-                  onChangeText={setEmail}
-                  placeholder="teacher@averra.edu"
+                  value={identifier}
+                  onChangeText={(text) => {
+                    setIdentifier(text);
+                    if (errorMessage) {
+                      setErrorMessage('');
+                    }
+                  }}
+                  placeholder="TCH-101 or teacher@averra.edu"
                   placeholderTextColor={COLORS.textMuted}
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  autoComplete="email"
-                  textContentType="emailAddress"
+                  autoComplete="username"
+                  textContentType="username"
                   returnKeyType="next"
-                  onFocus={() => setFocusedField('email')}
+                  editable={!isSubmitting}
+                  onFocus={() => setFocusedField('identifier')}
                   onBlur={() => setFocusedField(null)}
                 />
               </View>
             </View>
 
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>Password</Text>
-              <View
-                style={[
-                  styles.inputWrapper,
-                  focusedField === 'password' && styles.inputWrapperFocused,
-                ]}
-              >
-                <TextInput
-                  style={styles.input}
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="Enter your password"
-                  placeholderTextColor={COLORS.textMuted}
-                  secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="password"
-                  textContentType="password"
-                  returnKeyType="done"
-                  onFocus={() => setFocusedField('password')}
-                  onBlur={() => setFocusedField(null)}
-                />
-
-                <Pressable
-                  onPress={() => setShowPassword((prev) => !prev)}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-                  style={({ pressed }) => [
-                    styles.eyeButton,
-                    pressed && styles.eyeButtonPressed,
-                  ]}
-                >
-                  <SymbolView
-                    name={showPassword ? 'eye.slash' : 'eye'}
-                    size={20}
-                    tintColor={COLORS.textSecondary}
-                    fallback={
-                      <Text style={styles.eyeFallback}>
-                        {showPassword ? 'Hide' : 'Show'}
-                      </Text>
-                    }
-                  />
-                </Pressable>
-              </View>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Forgot Password?"
-                style={({ pressed }) => [
-                  styles.forgotButton,
-                  pressed && styles.forgotButtonPressed,
-                ]}
-              >
-                <Text style={styles.forgotText}>Forgot Password?</Text>
-              </Pressable>
-            </View>
+            <PasswordField
+              label="Password"
+              value={password}
+              onChangeText={(text) => {
+                setPassword(text);
+                if (errorMessage) {
+                  setErrorMessage('');
+                }
+              }}
+              editable={!isSubmitting}
+              returnKeyType="done"
+              onSubmitEditing={handleLogin}
+            />
 
             <Pressable
+              onPress={() => setShowForgotInfo((prev) => !prev)}
+              disabled={isSubmitting}
+              accessibilityRole="button"
+              accessibilityLabel="Forgot Password?"
+              style={({ pressed }) => [
+                styles.forgotButton,
+                pressed && styles.forgotButtonPressed,
+              ]}
+            >
+              <Text style={styles.forgotText}>Forgot Password?</Text>
+            </Pressable>
+
+            {showForgotInfo ? (
+              <View style={styles.infoBanner}>
+                <Text style={styles.infoTitle}>Password Reset Policy</Text>
+                <Text style={styles.infoText}>
+                  Teachers must contact the institution Admin to reset their password.
+                </Text>
+              </View>
+            ) : null}
+
+            <Pressable
+              onPress={handleLogin}
+              disabled={isSubmitting}
               accessibilityRole="button"
               accessibilityLabel="Login"
               style={({ pressed }) => [
                 styles.loginButton,
-                pressed && styles.loginButtonPressed,
+                pressed && !isSubmitting && styles.loginButtonPressed,
+                isSubmitting && styles.loginButtonDisabled,
               ]}
             >
-              <Text style={styles.loginButtonText}>Login</Text>
+              {isSubmitting ? (
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator size="small" color={COLORS.textOnPrimary} />
+                  <Text style={styles.loginButtonText}>Signing in...</Text>
+                </View>
+              ) : (
+                <Text style={styles.loginButtonText}>Login</Text>
+              )}
             </Pressable>
           </View>
         </ScrollView>
@@ -187,6 +247,12 @@ export default function TeacherLoginScreen() {
 }
 
 const styles = StyleSheet.create({
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,
@@ -264,11 +330,11 @@ const styles = StyleSheet.create({
   headerSection: {
     alignItems: 'flex-start',
     marginTop: SPACING.xl,
-    marginBottom: SPACING.xl,
+    marginBottom: SPACING.lg,
   },
   headerSectionCompact: {
     marginTop: SPACING.lg,
-    marginBottom: SPACING.lg,
+    marginBottom: SPACING.md + 4,
   },
   heading: {
     marginTop: SPACING.lg,
@@ -283,6 +349,21 @@ const styles = StyleSheet.create({
   },
   formSection: {
     width: '100%',
+  },
+  errorBanner: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: RADII.md,
+    paddingVertical: SPACING.sm + 4,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.md + 2,
+  },
+  errorText: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '500',
+    color: '#B91C1C',
   },
   fieldGroup: {
     marginBottom: SPACING.md + 4,
@@ -313,30 +394,20 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     borderWidth: 1.5,
   },
+  inputWrapperDisabled: {
+    opacity: 0.7,
+  },
   input: {
     flex: 1,
     height: '100%',
     fontSize: 16,
     color: COLORS.textPrimary,
   },
-  eyeButton: {
-    marginLeft: SPACING.sm,
-    padding: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  eyeButtonPressed: {
-    opacity: 0.6,
-  },
-  eyeFallback: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.primary,
-  },
   forgotButton: {
     alignSelf: 'flex-end',
-    marginTop: SPACING.sm + 2,
-    paddingVertical: 2,
+    marginTop: -SPACING.sm,
+    marginBottom: SPACING.md,
+    paddingVertical: 4,
   },
   forgotButtonPressed: {
     opacity: 0.65,
@@ -346,6 +417,26 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.primary,
   },
+  infoBanner: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.accentSoft,
+    borderRadius: RADII.md,
+    paddingVertical: SPACING.sm + 4,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.md + 2,
+  },
+  infoTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.primary,
+    marginBottom: 2,
+  },
+  infoText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: COLORS.textSecondary,
+  },
   loginButton: {
     width: '100%',
     height: 56,
@@ -353,7 +444,7 @@ const styles = StyleSheet.create({
     borderRadius: RADII.lg,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: SPACING.sm,
+    marginTop: SPACING.xs,
     shadowColor: COLORS.primary,
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.22,
@@ -363,6 +454,14 @@ const styles = StyleSheet.create({
   loginButtonPressed: {
     backgroundColor: COLORS.primaryPressed,
     transform: [{ scale: 0.985 }],
+  },
+  loginButtonDisabled: {
+    opacity: 0.75,
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
   },
   loginButtonText: {
     fontSize: 17,
