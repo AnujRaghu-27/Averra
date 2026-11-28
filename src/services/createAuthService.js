@@ -82,6 +82,12 @@ export function createAuthService({
 
   return {
     baseUrl: normalizedBaseUrl,
+    loginInstitution({ identifier, password }) {
+      return request('/api/auth/institution/login', {
+        method: 'POST',
+        body: { identifier, password },
+      });
+    },
     loginTeacher({ identifier, password }) {
       return request('/api/auth/teacher/login', {
         method: 'POST',
@@ -90,6 +96,12 @@ export function createAuthService({
     },
     fetchCurrentUser(token) {
       return request('/api/auth/me', {
+        method: 'GET',
+        token,
+      });
+    },
+    fetchAdminDashboard(token) {
+      return request('/api/admin/dashboard', {
         method: 'GET',
         token,
       });
