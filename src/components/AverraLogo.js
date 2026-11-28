@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { COLORS, RADII, SPACING } from '../constants/theme';
 
 export default function AverraLogo({ compact = false }) {
-  const badgeSize = compact ? 68 : 78;
+  const badgeSize = compact ? 38 : 44;
 
   return (
     <View style={styles.wrapper} accessible accessibilityLabel="Averra logo">
@@ -10,9 +10,9 @@ export default function AverraLogo({ compact = false }) {
         style={[
           styles.halo,
           {
-            width: badgeSize + 18,
-            height: badgeSize + 18,
-            borderRadius: (badgeSize + 18) * 0.34,
+            width: badgeSize + 10,
+            height: badgeSize + 10,
+            borderRadius: (badgeSize + 10) * 0.34,
           },
         ]}
       >
@@ -32,24 +32,23 @@ export default function AverraLogo({ compact = false }) {
         </View>
       </View>
 
-      <View style={styles.wordmarkRow}>
-        <Text style={[styles.brandName, compact && styles.brandNameCompact]}>
-          Averra
-        </Text>
-      </View>
+      <Text style={[styles.brandName, compact && styles.brandNameCompact]}>
+        Averra
+      </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   wrapper: {
+    flexDirection: 'row',
     alignItems: 'center',
   },
   halo: {
     backgroundColor: COLORS.accentSoft,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: SPACING.md,
+    marginRight: SPACING.sm + 4,
   },
   badge: {
     backgroundColor: COLORS.primary,
@@ -57,50 +56,46 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
     shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.24,
-    shadowRadius: 18,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 4,
   },
   sheen: {
     position: 'absolute',
-    top: -18,
-    left: -18,
-    width: 60,
-    height: 60,
+    top: -12,
+    left: -12,
+    width: 36,
+    height: 36,
     borderRadius: RADII.pill,
     backgroundColor: 'rgba(255, 255, 255, 0.14)',
   },
   monogram: {
     color: COLORS.textOnPrimary,
-    fontSize: 38,
+    fontSize: 22,
     fontWeight: '800',
-    letterSpacing: -1,
+    letterSpacing: -0.6,
     includeFontPadding: false,
   },
   monogramCompact: {
-    fontSize: 33,
+    fontSize: 19,
   },
   sparkDot: {
     position: 'absolute',
-    top: 14,
-    right: 14,
-    width: 8,
-    height: 8,
+    top: 8,
+    right: 8,
+    width: 5,
+    height: 5,
     borderRadius: RADII.pill,
     backgroundColor: '#60A5FA',
   },
-  wordmarkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   brandName: {
-    fontSize: 40,
+    fontSize: 28,
     fontWeight: '800',
     color: COLORS.textPrimary,
-    letterSpacing: -1.1,
+    letterSpacing: -0.8,
   },
   brandNameCompact: {
-    fontSize: 34,
+    fontSize: 24,
   },
 });
