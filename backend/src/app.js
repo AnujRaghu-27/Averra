@@ -5,10 +5,12 @@ const { env } = require('./config/env');
 const { errorHandler, notFoundHandler } = require('./middleware/errorHandler');
 const { authRouter } = require('./routes/authRoutes');
 const healthRoutes = require('./routes/healthRoutes');
+const { teacherRouter } = require('./routes/teacherRoutes');
 
 function createApp({
   corsOrigin = env.corsOrigin,
   customAuthRouter = authRouter,
+  customTeacherRouter = teacherRouter,
   configureRoutes = null,
 } = {}) {
   const app = express();
@@ -26,6 +28,7 @@ function createApp({
 
   app.use('/api/health', healthRoutes);
   app.use('/api/auth', customAuthRouter);
+  app.use('/api/teacher', customTeacherRouter);
 
   if (typeof configureRoutes === 'function') {
     configureRoutes(app);

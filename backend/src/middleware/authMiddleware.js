@@ -1,9 +1,13 @@
 const { ACCOUNT_STATUS, sanitizeAccount } = require('../models/accountModel');
 const { verifyAccessToken } = require('../services/tokenService');
 const { accountStore } = require('../storage/accountStore');
+const { tokenRevocationStore } = require('../storage/tokenRevocationStore');
 const { AppError } = require('./errorHandler');
 
-function createAuthMiddleware({ store = accountStore } = {}) {
+function createAuthMiddleware({
+  store = accountStore,
+  revocationStore = tokenRevocationStore,
+} = {}) {
   async function authenticate(req, _res, next) {
     try {
       const authHeader = req.headers.authorization || '';
@@ -21,6 +25,12 @@ function createAuthMiddleware({ store = accountStore } = {}) {
         decoded = verifyAccessToken(token);
       } catch {
         return next(new AppError('Invalid or expired session token.', 401, 'INVALID_TOKEN'));
+      }
+
+      if (decoded.jti && (await revocationStore.isRevoked(decoded.jti))) {
+        return next(
+          new AppError('Session has been logged out. Please log in again.', 401, 'TOKEN_REVOKED')
+        );
       }
 
       const account = await store.findById(decoded.sub);

@@ -9,8 +9,9 @@ function createAuthRouter({ service = authService, authGuard = authenticate } = 
 
   function buildRoleLoginHandler(expectedRole) {
     return asyncHandler(async (req, res) => {
-      const { email, password } = req.body || {};
+      const { identifier, email, password } = req.body || {};
       const result = await service.loginWithRole({
+        identifier,
         email,
         password,
         expectedRole,
@@ -41,8 +42,18 @@ function createAuthRouter({ service = authService, authGuard = authenticate } = 
         accountId: req.user.id,
         currentPassword,
         newPassword,
+        currentTokenPayload: req.auth,
       });
 
+      res.status(200).json(result);
+    })
+  );
+
+  router.post(
+    '/logout',
+    authGuard,
+    asyncHandler(async (req, res) => {
+      const result = await service.logout(req.auth);
       res.status(200).json(result);
     })
   );

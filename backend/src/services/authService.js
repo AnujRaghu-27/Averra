@@ -2,10 +2,10 @@ const { AppError } = require('../middleware/errorHandler');
 const {
   ACCOUNT_STATUS,
   ROLES,
-  normalizeEmail,
   sanitizeAccount,
 } = require('../models/accountModel');
 const { accountStore } = require('../storage/accountStore');
+const { tokenRevocationStore } = require('../storage/tokenRevocationStore');
 const { hashPassword, verifyPassword } = require('./passwordService');
 const { signAccessToken } = require('./tokenService');
 
@@ -13,12 +13,18 @@ const { signAccessToken } = require('./tokenService');
 const DUMMY_BCRYPT_HASH =
   '$2b$12$C6UzMDM.H6dfI/f/IKcEeO6q8xM8w7gY9aG1d2F3h4J5k6L7m8N9O';
 
-function createAuthService({ store = accountStore } = {}) {
-  async function loginWithRole({ email, password, expectedRole }) {
-    const normalizedEmail = normalizeEmail(email);
-    if (!normalizedEmail || typeof password !== 'string' || password.length === 0) {
+function createAuthService({
+  store = accountStore,
+  revocationStore = tokenRevocationStore,
+} = {}) {
+  async function loginWithRole({ identifier, email, password, expectedRole }) {
+    const rawIdentifier = typeof identifier === 'string' ? identifier : email;
+    const trimmedIdentifier =
+      typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '';
+
+    if (!trimmedIdentifier || typeof password !== 'string' || password.length === 0) {
       throw new AppError(
-        'Institutional email and password are required.',
+        'ID or institutional email and password are required.',
         400,
         'VALIDATION_ERROR'
       );
@@ -28,13 +34,13 @@ function createAuthService({ store = accountStore } = {}) {
       throw new AppError('Invalid login role specified.', 400, 'INVALID_ROLE');
     }
 
-    const account = await store.findByEmail(normalizedEmail, expectedRole);
+    const account = await store.findByIdentifier(trimmedIdentifier, expectedRole);
     const hashToCompare = account ? account.passwordHash : DUMMY_BCRYPT_HASH;
     const isPasswordValid = await verifyPassword(password, hashToCompare);
 
     if (!account || !isPasswordValid) {
       throw new AppError(
-        'Invalid institutional email or password.',
+        'Invalid ID, email, or password.',
         401,
         'INVALID_CREDENTIALS'
       );
@@ -62,7 +68,12 @@ function createAuthService({ store = accountStore } = {}) {
     };
   }
 
-  async function changePassword({ accountId, currentPassword, newPassword }) {
+  async function changePassword({
+    accountId,
+    currentPassword,
+    newPassword,
+    currentTokenPayload = null,
+  }) {
     if (
       typeof currentPassword !== 'string' ||
       currentPassword.length === 0 ||
@@ -110,6 +121,13 @@ function createAuthService({ store = accountStore } = {}) {
       passwordChangedAt: new Date().toISOString(),
     }));
 
+    if (currentTokenPayload?.jti) {
+      await revocationStore.revokeToken(
+        currentTokenPayload.jti,
+        currentTokenPayload.exp
+      );
+    }
+
     const token = signAccessToken(updatedAccount);
 
     return {
@@ -118,9 +136,17 @@ function createAuthService({ store = accountStore } = {}) {
     };
   }
 
+  async function logout(tokenPayload) {
+    if (tokenPayload?.jti) {
+      await revocationStore.revokeToken(tokenPayload.jti, tokenPayload.exp);
+    }
+    return { message: 'Logged out successfully.' };
+  }
+
   return {
     loginWithRole,
     changePassword,
+    logout,
   };
 }
 

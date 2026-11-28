@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { env } = require('../config/env');
 const { ROLES } = require('../models/accountModel');
@@ -14,6 +15,7 @@ function getRoleSpecificId(account) {
 
 function signAccessToken(account) {
   const payload = {
+    jti: crypto.randomUUID(),
     sub: account.id,
     role: account.role,
     accountId: getRoleSpecificId(account),
