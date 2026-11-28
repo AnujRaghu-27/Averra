@@ -6,12 +6,14 @@ const { errorHandler, notFoundHandler } = require('./middleware/errorHandler');
 const { authRouter } = require('./routes/authRoutes');
 const { adminRouter } = require('./routes/adminRoutes');
 const healthRoutes = require('./routes/healthRoutes');
+const { studentRouter } = require('./routes/studentRoutes');
 const { teacherRouter } = require('./routes/teacherRoutes');
 
 function createApp({
   corsOrigin = env.corsOrigin,
   customAuthRouter = authRouter,
   customAdminRouter = adminRouter,
+  customStudentRouter = studentRouter,
   customTeacherRouter = teacherRouter,
   configureRoutes = null,
 } = {}) {
@@ -31,6 +33,7 @@ function createApp({
   app.use('/api/health', healthRoutes);
   app.use('/api/auth', customAuthRouter);
   app.use('/api/admin', customAdminRouter);
+  app.use('/api/student', customStudentRouter);
   app.use('/api/teacher', customTeacherRouter);
 
   if (typeof configureRoutes === 'function') {

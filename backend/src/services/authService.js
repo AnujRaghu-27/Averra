@@ -63,9 +63,9 @@ function createAuthService({
       token,
       user: sanitizeAccount(updatedAccount),
       requiresPasswordChange:
-        updatedAccount.role === ROLES.TEACHER
-          ? Boolean(updatedAccount.mustChangePassword)
-          : false,
+        updatedAccount.role === ROLES.ADMIN
+          ? false
+          : Boolean(updatedAccount.mustChangePassword),
     };
   }
 
