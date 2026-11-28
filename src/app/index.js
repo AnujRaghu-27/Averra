@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AverraLogo from '../components/AverraLogo';
@@ -5,6 +6,7 @@ import RoleButton from '../components/RoleButton';
 import { COLORS, RADII, SPACING } from '../constants/theme';
 
 export default function WelcomeScreen() {
+  const router = useRouter();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
@@ -45,6 +47,7 @@ export default function WelcomeScreen() {
               title="Continue as Teacher"
               badgeLabel="T"
               variant="primary"
+              onPress={() => router.push('/teacher-login')}
             />
 
             <RoleButton

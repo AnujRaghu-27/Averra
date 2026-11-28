@@ -6,11 +6,13 @@ export default function RoleButton({
   subtitle,
   badgeLabel,
   variant = 'primary',
+  onPress,
 }) {
   const isPrimary = variant === 'primary';
 
   return (
     <Pressable
+      onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={title}
       style={({ pressed }) => [
