@@ -1,0 +1,117 @@
+export class ApiError extends Error {
+  constructor(message, { status = 0, code = 'UNKNOWN_ERROR', isNetworkError = false } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+export function createAuthService({
+  baseUrl,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 10000,
+} = {}) {
+  if (!baseUrl) {
+    throw new Error('baseUrl is required for authService.');
+  }
+
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+
+  async function request(path, { method = 'GET', body, token } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const headers = {
+      Accept: 'application/json',
+    };
+
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let response;
+    try {
+      response = await fetchImpl(`${normalizedBaseUrl}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+    } catch {
+      clearTimeout(timer);
+      throw new ApiError(
+        'Unable to reach the Averra server. Please check your connection and try again.',
+        {
+          status: 0,
+          code: 'NETWORK_ERROR',
+          isNetworkError: true,
+        }
+      );
+    }
+
+    clearTimeout(timer);
+
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok) {
+      const errorMessage =
+        payload?.error?.message ||
+        `Request failed with status ${response.status}.`;
+      const errorCode = payload?.error?.code || 'API_ERROR';
+
+      throw new ApiError(errorMessage, {
+        status: response.status,
+        code: errorCode,
+        isNetworkError: false,
+      });
+    }
+
+    return payload;
+  }
+
+  return {
+    baseUrl: normalizedBaseUrl,
+    loginTeacher({ identifier, password }) {
+      return request('/api/auth/teacher/login', {
+        method: 'POST',
+        body: { identifier, password },
+      });
+    },
+    fetchCurrentUser(token) {
+      return request('/api/auth/me', {
+        method: 'GET',
+        token,
+      });
+    },
+    fetchTeacherDashboard(token) {
+      return request('/api/teacher/dashboard', {
+        method: 'GET',
+        token,
+      });
+    },
+    changePassword({ token, currentPassword, newPassword }) {
+      return request('/api/auth/change-password', {
+        method: 'POST',
+        token,
+        body: { currentPassword, newPassword },
+      });
+    },
+    logout(token) {
+      return request('/api/auth/logout', {
+        method: 'POST',
+        token,
+      });
+    },
+  };
+}
