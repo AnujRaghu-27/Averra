@@ -15,10 +15,12 @@ const {
   createTeacherRecord,
 } = require('../src/models/accountModel');
 const { createAuthRouter } = require('../src/routes/authRoutes');
+const { createTeacherRouter } = require('../src/routes/teacherRoutes');
 const { ensureInitialAdmin } = require('../src/services/adminBootstrapService');
 const { createAuthService } = require('../src/services/authService');
 const { hashPassword, verifyPassword } = require('../src/services/passwordService');
 const { createAccountStore } = require('../src/storage/accountStore');
+const { createTokenRevocationStore } = require('../src/storage/tokenRevocationStore');
 
 async function createTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'averra-backend-test-'));
@@ -141,10 +143,12 @@ test('ensureInitialAdmin creates initial admin once with hashed password and ski
   }
 });
 
-test('auth routes enforce role login, active status, first-login password change, and strip passwordHash', async () => {
+test('auth routes enforce role login (ID or email), active status, password change, logout revocation, and strip passwordHash', async () => {
   const tmpDir = await createTempDir();
   const storageFile = path.join(tmpDir, 'accounts.json');
+  const revocationFile = path.join(tmpDir, 'revoked-tokens.json');
   const store = createAccountStore(storageFile);
+  const revocationStore = createTokenRevocationStore(revocationFile);
 
   await ensureInitialAdmin({
     store,
@@ -180,24 +184,21 @@ test('auth routes enforce role login, active status, first-login password change
     })
   );
 
-  const authService = createAuthService({ store });
-  const authMiddleware = createAuthMiddleware({ store });
+  const authService = createAuthService({ store, revocationStore });
+  const authMiddleware = createAuthMiddleware({ store, revocationStore });
   const authRouter = createAuthRouter({
     service: authService,
     authGuard: authMiddleware.authenticate,
   });
+  const teacherRouter = createTeacherRouter({
+    authGuard: authMiddleware.authenticate,
+    roleGuard: authMiddleware.authorizeRoles,
+    passwordGuard: authMiddleware.requirePasswordChanged,
+  });
 
   const app = createApp({
     customAuthRouter: authRouter,
-    configureRoutes: (expressApp) => {
-      expressApp.get(
-        '/api/test/teacher-protected',
-        authMiddleware.authenticate,
-        authMiddleware.authorizeRoles(ROLES.TEACHER),
-        authMiddleware.requirePasswordChanged,
-        (_req, res) => res.status(200).json({ ok: true })
-      );
-    },
+    customTeacherRouter: teacherRouter,
   });
 
   const server = app.listen(0);
@@ -220,28 +221,29 @@ test('auth routes enforce role login, active status, first-login password change
     assert.equal(adminBody.user.role, ROLES.ADMIN);
     assert.equal('passwordHash' in adminBody.user, false);
 
-    // 2. Teacher login returns requiresPasswordChange=true and blocks protected route until changed
+    // 2. Teacher login via Teacher ID returns requiresPasswordChange=true and blocks /api/teacher/dashboard
     const teacherRes = await fetch(`${baseUrl}/api/auth/teacher/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'teacher@averra.edu',
+        identifier: 'tch-001',
         password: 'TempTeacher#123',
       }),
     });
     assert.equal(teacherRes.status, 200);
     const teacherBody = await teacherRes.json();
     assert.equal(teacherBody.requiresPasswordChange, true);
+    assert.equal(teacherBody.user.teacherId, 'TCH-001');
 
-    const blockedRes = await fetch(`${baseUrl}/api/test/teacher-protected`, {
+    const blockedRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
       headers: { Authorization: `Bearer ${teacherBody.token}` },
     });
     assert.equal(blockedRes.status, 403);
     const blockedBody = await blockedRes.json();
     assert.equal(blockedBody.error.code, 'PASSWORD_CHANGE_REQUIRED');
 
-    // 3. Role authorization rejects admin token on teacher-only route
-    const wrongRoleRes = await fetch(`${baseUrl}/api/test/teacher-protected`, {
+    // 3. Role authorization rejects admin token on teacher dashboard
+    const wrongRoleRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
       headers: { Authorization: `Bearer ${adminBody.token}` },
     });
     assert.equal(wrongRoleRes.status, 403);
@@ -262,12 +264,45 @@ test('auth routes enforce role login, active status, first-login password change
     const changeBody = await changeRes.json();
     assert.equal(changeBody.user.mustChangePassword, false);
 
-    const allowedRes = await fetch(`${baseUrl}/api/test/teacher-protected`, {
+    // Old temporary-password token is revoked after password change
+    const oldTokenRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${teacherBody.token}` },
+    });
+    assert.equal(oldTokenRes.status, 401);
+
+    const allowedRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
       headers: { Authorization: `Bearer ${changeBody.token}` },
     });
     assert.equal(allowedRes.status, 200);
 
-    // 5. Inactive student login is rejected
+    // 5. Teacher can log in via institutional email with the new password
+    const emailLoginRes = await fetch(`${baseUrl}/api/auth/teacher/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'teacher@averra.edu',
+        password: 'NewTeacherPass#456',
+      }),
+    });
+    assert.equal(emailLoginRes.status, 200);
+    const emailLoginBody = await emailLoginRes.json();
+    assert.equal(emailLoginBody.requiresPasswordChange, false);
+
+    // 6. Logout revokes the token and blocks subsequent access
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${emailLoginBody.token}` },
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const postLogoutRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
+      headers: { Authorization: `Bearer ${emailLoginBody.token}` },
+    });
+    assert.equal(postLogoutRes.status, 401);
+    const postLogoutBody = await postLogoutRes.json();
+    assert.equal(postLogoutBody.error.code, 'TOKEN_REVOKED');
+
+    // 7. Inactive student login is rejected
     const inactiveRes = await fetch(`${baseUrl}/api/auth/student/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -280,7 +315,7 @@ test('auth routes enforce role login, active status, first-login password change
     const inactiveBody = await inactiveRes.json();
     assert.equal(inactiveBody.error.code, 'ACCOUNT_INACTIVE');
 
-    // 6. No public registration or storage exposure exists
+    // 8. No public registration or storage exposure exists
     const registerRes = await fetch(`${baseUrl}/api/auth/register`, { method: 'POST' });
     assert.equal(registerRes.status, 404);
     const storageRes = await fetch(`${baseUrl}/data/accounts.json`);
