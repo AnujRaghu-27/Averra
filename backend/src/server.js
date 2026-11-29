@@ -1,11 +1,14 @@
 const { createApp } = require('./app');
 const { env, validateEnvConfig } = require('./config/env');
 const { ensureInitialAdmin } = require('./services/adminBootstrapService');
+const { ensureDemoEnvironment } = require('./services/demoSeedService');
 const { accountStore } = require('./storage/accountStore');
+const { attendanceStore } = require('./storage/attendanceStore');
 
 async function startServer() {
   validateEnvConfig();
   await accountStore.init();
+  await attendanceStore.init();
 
   const bootstrapResult = await ensureInitialAdmin();
   if (bootstrapResult.created) {
@@ -14,6 +17,13 @@ async function startServer() {
     );
   } else {
     console.log('[Bootstrap] Initial Admin already present; skipping creation.');
+  }
+
+  if (env.demo.enabled) {
+    const demoResult = await ensureDemoEnvironment({ demoConfig: env.demo });
+    for (const conflict of demoResult.conflicts) {
+      console.warn(`[Demo Seed Warning] ${conflict.message}`);
+    }
   }
 
   const app = createApp();

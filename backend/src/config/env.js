@@ -38,6 +38,21 @@ const env = {
     email: (process.env.INITIAL_ADMIN_EMAIL || '').trim().toLowerCase(),
     password: process.env.INITIAL_ADMIN_PASSWORD || '',
   },
+  demo: {
+    enabled: String(process.env.ENABLE_DEMO_SEED || 'false').trim().toLowerCase() === 'true',
+    teacher: {
+      name: (process.env.DEMO_TEACHER_NAME || 'Demo Teacher').trim(),
+      teacherId: (process.env.DEMO_TEACHER_ID || 'DEMO-TCH-001').trim(),
+      email: (process.env.DEMO_TEACHER_EMAIL || '').trim().toLowerCase(),
+      password: process.env.DEMO_TEACHER_PASSWORD || '',
+    },
+    student: {
+      name: (process.env.DEMO_STUDENT_NAME || 'Demo Student').trim(),
+      studentId: (process.env.DEMO_STUDENT_ID || '').trim(),
+      email: (process.env.DEMO_STUDENT_EMAIL || '').trim().toLowerCase(),
+      password: process.env.DEMO_STUDENT_PASSWORD || '',
+    },
+  },
 };
 
 function validateEnvConfig() {

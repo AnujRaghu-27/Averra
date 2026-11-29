@@ -8,6 +8,8 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "init-admin": "node src/scripts/initAdmin.js",
+    "seed-demo": "node src/scripts/seedDemo.js",
+    "reset-demo": "node src/scripts/seedDemo.js --reset",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
