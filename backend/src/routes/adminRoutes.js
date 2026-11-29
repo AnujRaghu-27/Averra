@@ -1,11 +1,52 @@
 const express = require('express');
+const fsSync = require('fs');
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
+const multer = require('multer');
 const { authenticate, authorizeRoles } = require('../middleware/authMiddleware');
-const { asyncHandler } = require('../middleware/errorHandler');
+const { AppError, asyncHandler } = require('../middleware/errorHandler');
 const { ROLES } = require('../models/accountModel');
 const { adminService } = require('../services/adminService');
+const { MAX_IMPORT_FILE_SIZE_BYTES } = require('../services/studentImportParser');
+const { studentImportService } = require('../services/studentImportService');
+
+const uploadTempDir = path.join(os.tmpdir(), 'averra-import-uploads');
+fsSync.mkdirSync(uploadTempDir, { recursive: true });
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, uploadTempDir),
+    filename: (_req, file, cb) => {
+      const safeExt = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+      cb(null, `import-${Date.now()}-${Math.random().toString(36).slice(2)}${safeExt}`);
+    },
+  }),
+  limits: {
+    fileSize: MAX_IMPORT_FILE_SIZE_BYTES,
+    files: 1,
+  },
+});
+
+function handleSingleImportUpload(req, res, next) {
+  upload.single('file')(req, res, (err) => {
+    if (!err) {
+      return next();
+    }
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return next(
+        new AppError('Uploaded file exceeds the 10 MB limit.', 400, 'FILE_TOO_LARGE')
+      );
+    }
+    return next(
+      new AppError(err.message || 'Unable to process uploaded file.', 400, 'UPLOAD_ERROR')
+    );
+  });
+}
 
 function createAdminRouter({
   service = adminService,
+  importService = studentImportService,
   authGuard = authenticate,
   roleGuard = authorizeRoles,
 } = {}) {
@@ -161,6 +202,84 @@ function createAdminRouter({
         series,
       });
       res.status(201).json(result);
+    })
+  );
+
+  router.post(
+    '/students/import/extract',
+    handleSingleImportUpload,
+    asyncHandler(async (req, res) => {
+      if (!req.file) {
+        throw new AppError(
+          'Please select a CSV, DOC, DOCX, or PDF file to upload.',
+          400,
+          'VALIDATION_ERROR'
+        );
+      }
+
+      const uploadedPath = req.file.path;
+      try {
+        const buffer = await fs.readFile(uploadedPath);
+        const result = await importService.extractAndValidateFile({
+          originalName: req.file.originalname,
+          mimeType: req.file.mimetype,
+          buffer,
+          tempFilePath: uploadedPath,
+        });
+        res.status(200).json(result);
+      } finally {
+        await fs.unlink(uploadedPath).catch(() => {});
+      }
+    })
+  );
+
+  router.post(
+    '/students/import/validate',
+    asyncHandler(async (req, res) => {
+      const { records } = req.body || {};
+      const result = await importService.validateRecords(records);
+      res.status(200).json(result);
+    })
+  );
+
+  router.post(
+    '/students/import/commit',
+    asyncHandler(async (req, res) => {
+      const { records, idempotencyKey } = req.body || {};
+      const result = await importService.commitImport({
+        records,
+        adminUser: req.user,
+        idempotencyKey: idempotencyKey || req.headers['idempotency-key'] || null,
+      });
+      res.status(201).json(result);
+    })
+  );
+
+  router.get(
+    '/students/import/reports/:reportId',
+    asyncHandler(async (req, res) => {
+      const report = importService.getTemporaryReportCsv(
+        req.params.reportId,
+        req.user.id
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${report.fileName}"`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(report.csv);
+    })
+  );
+
+  router.delete(
+    '/students/import/reports/:reportId',
+    asyncHandler(async (req, res) => {
+      const result = importService.clearTemporaryReport(
+        req.params.reportId,
+        req.user.id
+      );
+      res.status(200).json(result);
     })
   );
 

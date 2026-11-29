@@ -28,6 +28,7 @@ function createApp({
       allowedHeaders: ['Content-Type', 'Authorization'],
     })
   );
+  app.use('/api/admin/students/import', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '16kb' }));
 
   app.use('/api/health', healthRoutes);
