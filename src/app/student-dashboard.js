@@ -37,9 +37,7 @@ export default function StudentDashboardScreen() {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const hasValidStudentSession =
-    Boolean(studentSession?.token) &&
-    studentSession?.user?.role === 'student' &&
-    !studentSession?.requiresPasswordChange;
+    Boolean(studentSession?.token) && studentSession?.user?.role === 'student';
 
   const loadDashboard = useCallback(
     async ({ refreshing = false } = {}) => {
@@ -94,19 +92,11 @@ export default function StudentDashboardScreen() {
   }
 
   if (session?.user?.role === 'teacher') {
-    return (
-      <Redirect
-        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
-      />
-    );
+    return <Redirect href="/teacher-dashboard" />;
   }
 
   if (!studentSession || studentSession.user?.role !== 'student') {
     return <Redirect href="/" />;
-  }
-
-  if (studentSession.requiresPasswordChange) {
-    return <Redirect href="/change-password" />;
   }
 
   const student = dashboardData?.student || studentSession.user;
@@ -313,26 +303,41 @@ export default function StudentDashboardScreen() {
           )}
         </View>
 
-        <Pressable
-          onPress={handleLogout}
-          disabled={isLoggingOut}
-          accessibilityRole="button"
-          accessibilityLabel="Log Out of Student Dashboard"
-          style={({ pressed }) => [
-            styles.logoutButton,
-            pressed && !isLoggingOut && styles.logoutButtonPressed,
-            isLoggingOut && styles.logoutButtonDisabled,
-          ]}
-        >
-          {isLoggingOut ? (
-            <View style={styles.loadingRow}>
-              <ActivityIndicator size="small" color={COLORS.primary} />
-              <Text style={styles.logoutButtonText}>Logging out...</Text>
-            </View>
-          ) : (
-            <Text style={styles.logoutButtonText}>Log Out</Text>
-          )}
-        </Pressable>
+        <View style={styles.actionsStack}>
+          <Pressable
+            onPress={() => router.push('/change-password')}
+            disabled={isLoggingOut}
+            accessibilityRole="button"
+            accessibilityLabel="Change Password"
+            style={({ pressed }) => [
+              styles.changePasswordButton,
+              pressed && !isLoggingOut && styles.changePasswordButtonPressed,
+            ]}
+          >
+            <Text style={styles.changePasswordButtonText}>Change Password</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={handleLogout}
+            disabled={isLoggingOut}
+            accessibilityRole="button"
+            accessibilityLabel="Log Out of Student Dashboard"
+            style={({ pressed }) => [
+              styles.logoutButton,
+              pressed && !isLoggingOut && styles.logoutButtonPressed,
+              isLoggingOut && styles.logoutButtonDisabled,
+            ]}
+          >
+            {isLoggingOut ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator size="small" color={COLORS.primary} />
+                <Text style={styles.logoutButtonText}>Logging out...</Text>
+              </View>
+            ) : (
+              <Text style={styles.logoutButtonText}>Log Out</Text>
+            )}
+          </Pressable>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -629,6 +634,32 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     marginTop: 2,
   },
+  actionsStack: {
+    gap: SPACING.sm + 2,
+    marginTop: SPACING.xs,
+  },
+  changePasswordButton: {
+    width: '100%',
+    height: 54,
+    backgroundColor: COLORS.primary,
+    borderRadius: RADII.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  changePasswordButtonPressed: {
+    backgroundColor: COLORS.primaryPressed,
+    transform: [{ scale: 0.985 }],
+  },
+  changePasswordButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.textOnPrimary,
+  },
   logoutButton: {
     width: '100%',
     height: 54,
@@ -638,7 +669,6 @@ const styles = StyleSheet.create({
     borderRadius: RADII.lg,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: SPACING.xs,
     shadowColor: COLORS.shadow,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.04,

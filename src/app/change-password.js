@@ -65,9 +65,16 @@ export default function ChangePasswordScreen() {
   const dashboardRoute =
     activeRole === 'student' ? '/student-dashboard' : '/teacher-dashboard';
 
-  if (!activeSession.requiresPasswordChange) {
-    return <Redirect href={dashboardRoute} />;
-  }
+  const handleBackToDashboard = () => {
+    if (isSubmitting) {
+      return;
+    }
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace(dashboardRoute);
+    }
+  };
 
   const handleSignOut = async () => {
     if (isSubmitting) {
@@ -146,7 +153,18 @@ export default function ChangePasswordScreen() {
           bounces={false}
         >
           <View style={styles.topRow}>
-            <AverraLogo compact={isCompact} />
+            <Pressable
+              onPress={handleBackToDashboard}
+              disabled={isSubmitting}
+              accessibilityRole="button"
+              accessibilityLabel="Back to Dashboard"
+              style={({ pressed }) => [
+                styles.logoutPill,
+                pressed && styles.logoutPillPressed,
+              ]}
+            >
+              <Text style={styles.logoutPillText}>‹ Back</Text>
+            </Pressable>
 
             <Pressable
               onPress={handleSignOut}
@@ -163,16 +181,17 @@ export default function ChangePasswordScreen() {
           </View>
 
           <View style={[styles.headerSection, isCompact && styles.headerSectionCompact]}>
-            <View style={styles.badgePill}>
-              <Text style={styles.badgeText}>First-Time Security Setup</Text>
+            <AverraLogo compact={isCompact} />
+
+            <View style={[styles.badgePill, { marginTop: SPACING.md }]}>
+              <Text style={styles.badgeText}>Account Security</Text>
             </View>
 
             <Text style={[styles.heading, isCompact && styles.headingCompact]}>
               Change Your Password
             </Text>
             <Text style={styles.subtext}>
-              Set a personal password before accessing your{' '}
-              {activeRole === 'student' ? 'Student' : 'Teacher'} Dashboard.
+              Update your {activeRole === 'student' ? 'Student' : 'Teacher'} account password anytime.
             </Text>
           </View>
 
@@ -192,7 +211,7 @@ export default function ChangePasswordScreen() {
                   setErrorMessage('');
                 }
               }}
-              placeholder="Enter temporary password"
+              placeholder="Enter current password"
               editable={!isSubmitting}
               returnKeyType="next"
             />

@@ -33,9 +33,7 @@ export default function TeacherDashboardScreen() {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const hasValidTeacherSession =
-    Boolean(session?.token) &&
-    session?.user?.role === 'teacher' &&
-    !session?.requiresPasswordChange;
+    Boolean(session?.token) && session?.user?.role === 'teacher';
 
   useEffect(() => {
     let isMounted = true;
@@ -84,21 +82,11 @@ export default function TeacherDashboardScreen() {
   }
 
   if (studentSession?.user?.role === 'student') {
-    return (
-      <Redirect
-        href={
-          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
-        }
-      />
-    );
+    return <Redirect href="/student-dashboard" />;
   }
 
   if (!session || session.user?.role !== 'teacher') {
     return <Redirect href="/" />;
-  }
-
-  if (session.requiresPasswordChange) {
-    return <Redirect href="/change-password" />;
   }
 
   const handleLogout = async () => {
@@ -191,26 +179,41 @@ export default function TeacherDashboardScreen() {
           </View>
         </View>
 
-        <Pressable
-          onPress={handleLogout}
-          disabled={isLoggingOut}
-          accessibilityRole="button"
-          accessibilityLabel="Log Out of Teacher Dashboard"
-          style={({ pressed }) => [
-            styles.logoutButton,
-            pressed && !isLoggingOut && styles.logoutButtonPressed,
-            isLoggingOut && styles.logoutButtonDisabled,
-          ]}
-        >
-          {isLoggingOut ? (
-            <View style={styles.loadingRow}>
-              <ActivityIndicator size="small" color={COLORS.primary} />
-              <Text style={styles.logoutButtonText}>Logging out...</Text>
-            </View>
-          ) : (
-            <Text style={styles.logoutButtonText}>Log Out</Text>
-          )}
-        </Pressable>
+        <View style={styles.actionsStack}>
+          <Pressable
+            onPress={() => router.push('/change-password')}
+            disabled={isLoggingOut}
+            accessibilityRole="button"
+            accessibilityLabel="Change Password"
+            style={({ pressed }) => [
+              styles.changePasswordButton,
+              pressed && !isLoggingOut && styles.changePasswordButtonPressed,
+            ]}
+          >
+            <Text style={styles.changePasswordButtonText}>Change Password</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={handleLogout}
+            disabled={isLoggingOut}
+            accessibilityRole="button"
+            accessibilityLabel="Log Out of Teacher Dashboard"
+            style={({ pressed }) => [
+              styles.logoutButton,
+              pressed && !isLoggingOut && styles.logoutButtonPressed,
+              isLoggingOut && styles.logoutButtonDisabled,
+            ]}
+          >
+            {isLoggingOut ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator size="small" color={COLORS.primary} />
+                <Text style={styles.logoutButtonText}>Logging out...</Text>
+              </View>
+            ) : (
+              <Text style={styles.logoutButtonText}>Log Out</Text>
+            )}
+          </Pressable>
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -399,6 +402,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: COLORS.primary,
+  },
+  actionsStack: {
+    gap: SPACING.sm + 2,
+  },
+  changePasswordButton: {
+    width: '100%',
+    height: 54,
+    backgroundColor: COLORS.primary,
+    borderRadius: RADII.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  changePasswordButtonPressed: {
+    backgroundColor: COLORS.primaryPressed,
+    transform: [{ scale: 0.985 }],
+  },
+  changePasswordButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.textOnPrimary,
   },
   logoutButton: {
     width: '100%',
