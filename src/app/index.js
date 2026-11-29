@@ -86,6 +86,7 @@ export default function WelcomeScreen() {
               title="Continue as Student"
               badgeLabel="S"
               variant="secondary"
+              onPress={() => router.push('/student-login')}
             />
           </View>
         </View>
