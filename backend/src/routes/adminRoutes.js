@@ -142,6 +142,68 @@ function createAdminRouter({
     })
   );
 
+  router.get(
+    '/students',
+    asyncHandler(async (req, res) => {
+      const { search = '', status = 'all', page = '1', limit = '25' } = req.query || {};
+      const result = await service.listStudents({ search, status, page, limit });
+      res.status(200).json(result);
+    })
+  );
+
+  router.post(
+    '/students',
+    asyncHandler(async (req, res) => {
+      const { name, year, series } = req.body || {};
+      const result = await service.createStudent({
+        name,
+        year,
+        series,
+      });
+      res.status(201).json(result);
+    })
+  );
+
+  router.get(
+    '/students/:id',
+    asyncHandler(async (req, res) => {
+      const result = await service.getStudentById(req.params.id);
+      res.status(200).json(result);
+    })
+  );
+
+  router.patch(
+    '/students/:id/activate',
+    asyncHandler(async (req, res) => {
+      const result = await service.updateAccountStatus({
+        accountId: req.params.id,
+        status: 'active',
+        expectedRole: ROLES.STUDENT,
+      });
+      res.status(200).json(result);
+    })
+  );
+
+  router.patch(
+    '/students/:id/deactivate',
+    asyncHandler(async (req, res) => {
+      const result = await service.updateAccountStatus({
+        accountId: req.params.id,
+        status: 'inactive',
+        expectedRole: ROLES.STUDENT,
+      });
+      res.status(200).json(result);
+    })
+  );
+
+  router.post(
+    '/students/:id/reset-password',
+    asyncHandler(async (req, res) => {
+      const result = await service.resetStudentPassword(req.params.id);
+      res.status(200).json(result);
+    })
+  );
+
   return router;
 }
 

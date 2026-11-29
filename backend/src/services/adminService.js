@@ -129,18 +129,28 @@ function createAdminService({ store = accountStore } = {}) {
         throw new AppError('Student series identifier must be a single letter (a-z).', 400, 'VALIDATION_ERROR');
       }
 
-      const { account, initialPassword } = await store.createStudentWithGeneratedId({
-        name,
-        year: resolvedYear,
-        series: resolvedSeries,
-        status: ACCOUNT_STATUS.ACTIVE,
-        hashPasswordFn: hashPassword,
-      });
+      try {
+        const { account, initialPassword } = await store.createStudentWithGeneratedId({
+          name,
+          year: resolvedYear,
+          series: resolvedSeries,
+          status: ACCOUNT_STATUS.ACTIVE,
+          hashPasswordFn: hashPassword,
+        });
 
-      return {
-        account: sanitizeAccount(account),
-        initialPassword,
-      };
+        return {
+          account: sanitizeAccount(account),
+          initialPassword,
+        };
+      } catch (error) {
+        if (error.code === 'DUPLICATE_EMAIL' || error.code === 'DUPLICATE_ROLE_ID') {
+          throw new AppError(error.message, 409, error.code);
+        }
+        if (error.code === 'VALIDATION_ERROR' || error.code === 'SEQUENCE_EXHAUSTED') {
+          throw new AppError(error.message, 400, error.code);
+        }
+        throw error;
+      }
     }
 
     if (
@@ -182,8 +192,14 @@ function createAdminService({ store = accountStore } = {}) {
   async function findManagedAccount(accountId, expectedRole = null) {
     const existing = await store.findById(accountId);
     if (!existing || (expectedRole && existing.role !== expectedRole)) {
+      const roleLabel =
+        expectedRole === ROLES.TEACHER
+          ? 'Teacher'
+          : expectedRole === ROLES.STUDENT
+            ? 'Student'
+            : null;
       throw new AppError(
-        expectedRole === ROLES.TEACHER ? 'Teacher account not found.' : 'Account not found.',
+        roleLabel ? `${roleLabel} account not found.` : 'Account not found.',
         404,
         'ACCOUNT_NOT_FOUND'
       );
@@ -191,7 +207,14 @@ function createAdminService({ store = accountStore } = {}) {
     return existing;
   }
 
-  async function listTeachers({ search = '', status = 'all' } = {}) {
+  async function queryRoleDirectory({
+    role,
+    idField,
+    search = '',
+    status = 'all',
+    page = null,
+    limit = null,
+  }) {
     const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : 'all';
     if (!['all', ACCOUNT_STATUS.ACTIVE, ACCOUNT_STATUS.INACTIVE].includes(normalizedStatus)) {
       throw new AppError(
@@ -201,40 +224,105 @@ function createAdminService({ store = accountStore } = {}) {
       );
     }
 
-    const teachers = await store.getAccountsByRole(ROLES.TEACHER);
-    const activeCount = teachers.filter((item) => item.status === ACCOUNT_STATUS.ACTIVE).length;
-    const inactiveCount = teachers.filter(
+    const records = await store.getAccountsByRole(role);
+    const activeCount = records.filter((item) => item.status === ACCOUNT_STATUS.ACTIVE).length;
+    const inactiveCount = records.filter(
       (item) => item.status === ACCOUNT_STATUS.INACTIVE
     ).length;
 
     const query = typeof search === 'string' ? search.trim().toLowerCase() : '';
-    const filtered = sortAccountsNewestFirst(teachers).filter((teacher) => {
-      if (normalizedStatus !== 'all' && teacher.status !== normalizedStatus) {
+    const filtered = sortAccountsNewestFirst(records).filter((item) => {
+      if (normalizedStatus !== 'all' && item.status !== normalizedStatus) {
         return false;
       }
       if (!query) {
         return true;
       }
-      const haystack = [teacher.name, teacher.teacherId, teacher.email]
+      const haystack = [item.name, item[idField], item.email]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
       return haystack.includes(query);
     });
 
+    const summary = {
+      total: records.length,
+      active: activeCount,
+      inactive: inactiveCount,
+    };
+
+    if (page === null && limit === null) {
+      return {
+        items: filtered.map(sanitizeAccount),
+        summary,
+        pagination: null,
+      };
+    }
+
+    const parsedLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 25, 1), 100);
+    const parsedPage = Math.max(Number.parseInt(page, 10) || 1, 1);
+    const totalMatches = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(totalMatches / parsedLimit));
+    const safePage = Math.min(parsedPage, totalPages);
+    const offset = (safePage - 1) * parsedLimit;
+    const sliced = filtered.slice(offset, offset + parsedLimit).map(sanitizeAccount);
+
     return {
-      teachers: filtered.map(sanitizeAccount),
-      summary: {
-        total: teachers.length,
-        active: activeCount,
-        inactive: inactiveCount,
+      items: sliced,
+      summary,
+      pagination: {
+        page: safePage,
+        limit: parsedLimit,
+        total: totalMatches,
+        totalPages,
+        hasMore: safePage < totalPages,
       },
+    };
+  }
+
+  async function listTeachers({ search = '', status = 'all' } = {}) {
+    const result = await queryRoleDirectory({
+      role: ROLES.TEACHER,
+      idField: 'teacherId',
+      search,
+      status,
+    });
+    return {
+      teachers: result.items,
+      summary: result.summary,
+    };
+  }
+
+  async function listStudents({ search = '', status = 'all', page = 1, limit = 25 } = {}) {
+    const result = await queryRoleDirectory({
+      role: ROLES.STUDENT,
+      idField: 'studentId',
+      search,
+      status,
+      page,
+      limit,
+    });
+    const nextPreview =
+      typeof store.previewNextStudentCredentials === 'function'
+        ? await store.previewNextStudentCredentials()
+        : null;
+
+    return {
+      students: result.items,
+      summary: result.summary,
+      pagination: result.pagination,
+      nextPreview,
     };
   }
 
   async function getTeacherById(accountId) {
     const teacher = await findManagedAccount(accountId, ROLES.TEACHER);
     return { teacher: sanitizeAccount(teacher) };
+  }
+
+  async function getStudentById(accountId) {
+    const student = await findManagedAccount(accountId, ROLES.STUDENT);
+    return { student: sanitizeAccount(student) };
   }
 
   async function createTeacher({ name, teacherId, email, password }) {
@@ -248,6 +336,20 @@ function createAdminService({ store = accountStore } = {}) {
     return {
       teacher: created.account,
       account: created.account,
+    };
+  }
+
+  async function createStudent({ name, year, series }) {
+    const created = await createManagedAccount({
+      role: ROLES.STUDENT,
+      name,
+      year,
+      series,
+    });
+    return {
+      student: created.account,
+      account: created.account,
+      initialPassword: created.initialPassword,
     };
   }
 
@@ -276,9 +378,13 @@ function createAdminService({ store = accountStore } = {}) {
     }));
 
     const sanitized = sanitizeAccount(updated);
-    return expectedRole === ROLES.TEACHER
-      ? { teacher: sanitized, account: sanitized }
-      : { account: sanitized };
+    if (expectedRole === ROLES.TEACHER) {
+      return { teacher: sanitized, account: sanitized };
+    }
+    if (expectedRole === ROLES.STUDENT) {
+      return { student: sanitized, account: sanitized };
+    }
+    return { account: sanitized };
   }
 
   async function resetAccountPassword({ accountId, newPassword, expectedRole = null }) {
@@ -313,15 +419,46 @@ function createAdminService({ store = accountStore } = {}) {
       : { account: sanitized };
   }
 
+  async function resetStudentPassword(accountId) {
+    const existing = await findManagedAccount(accountId, ROLES.STUDENT);
+    const generatedInitialPassword = String(existing.studentId || '').trim().split('@')[0];
+
+    if (!generatedInitialPassword || generatedInitialPassword.length < 4) {
+      throw new AppError(
+        'Unable to derive initial password from Student ID.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const nextHash = await hashPassword(generatedInitialPassword);
+    const updated = await store.updateAccount(accountId, (account) => ({
+      ...account,
+      passwordHash: nextHash,
+      mustChangePassword: true,
+    }));
+
+    const sanitized = sanitizeAccount(updated);
+    return {
+      student: sanitized,
+      account: sanitized,
+      initialPassword: generatedInitialPassword,
+    };
+  }
+
   return {
     getDashboardSummary,
     listAccounts,
     listTeachers,
+    listStudents,
     getTeacherById,
+    getStudentById,
     createTeacher,
+    createStudent,
     createManagedAccount,
     updateAccountStatus,
     resetAccountPassword,
+    resetStudentPassword,
   };
 }
 
