@@ -196,7 +196,6 @@ test('auth routes enforce role login (ID or email), active status, password chan
   const teacherRouter = createTeacherRouter({
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
-    passwordGuard: authMiddleware.requirePasswordChanged,
   });
 
   const app = createApp({
@@ -225,7 +224,7 @@ test('auth routes enforce role login (ID or email), active status, password chan
     assert.equal(adminBody.requiresPasswordChange, false);
     assert.equal('passwordHash' in adminBody.user, false);
 
-    // 2. Institution login supports Teacher ID and returns requiresPasswordChange=true
+    // 2. Institution login supports Teacher ID with initial password and allows immediate dashboard access
     const teacherRes = await fetch(`${baseUrl}/api/auth/institution/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -236,15 +235,13 @@ test('auth routes enforce role login (ID or email), active status, password chan
     });
     assert.equal(teacherRes.status, 200);
     const teacherBody = await teacherRes.json();
-    assert.equal(teacherBody.requiresPasswordChange, true);
+    assert.equal(teacherBody.requiresPasswordChange, false);
     assert.equal(teacherBody.user.teacherId, 'TCH-001');
 
-    const blockedRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
+    const initialDashRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
       headers: { Authorization: `Bearer ${teacherBody.token}` },
     });
-    assert.equal(blockedRes.status, 403);
-    const blockedBody = await blockedRes.json();
-    assert.equal(blockedBody.error.code, 'PASSWORD_CHANGE_REQUIRED');
+    assert.equal(initialDashRes.status, 200);
 
     // 3. Role authorization rejects admin token on teacher dashboard
     const wrongRoleRes = await fetch(`${baseUrl}/api/teacher/dashboard`, {
@@ -252,7 +249,7 @@ test('auth routes enforce role login (ID or email), active status, password chan
     });
     assert.equal(wrongRoleRes.status, 403);
 
-    // 4. Teacher changes password, clearing mustChangePassword and allowing protected access
+    // 4. Teacher can optionally change password, clearing mustChangePassword and continuing protected access
     const changeRes = await fetch(`${baseUrl}/api/auth/change-password`, {
       method: 'POST',
       headers: {
@@ -268,7 +265,7 @@ test('auth routes enforce role login (ID or email), active status, password chan
     const changeBody = await changeRes.json();
     assert.equal(changeBody.user.mustChangePassword, false);
 
-    // Old temporary-password token is revoked after password change
+    // Old token before password change is revoked after password update
     const oldTokenRes = await fetch(`${baseUrl}/api/auth/me`, {
       headers: { Authorization: `Bearer ${teacherBody.token}` },
     });
@@ -379,7 +376,6 @@ test('Admin student creation generates sequential stu26a0001@averra.edu IDs, ini
   const teacherRouter = createTeacherRouter({
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
-    passwordGuard: authMiddleware.requirePasswordChanged,
   });
 
   const app = createApp({
@@ -492,7 +488,7 @@ test('Admin student creation generates sequential stu26a0001@averra.edu IDs, ini
       assert.equal('passwordHash' in acc, false);
     }
 
-    // 6. Student logs in with initial password (via email and via ID) and must change password before dashboard
+    // 6. Student logs in with initial password and immediately accesses protected Student Dashboard
     const studentLoginEmailRes = await fetch(`${baseUrl}/api/auth/student/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -503,17 +499,17 @@ test('Admin student creation generates sequential stu26a0001@averra.edu IDs, ini
     });
     assert.equal(studentLoginEmailRes.status, 200);
     const studentLoginBody = await studentLoginEmailRes.json();
-    assert.equal(studentLoginBody.requiresPasswordChange, true);
+    assert.equal(studentLoginBody.requiresPasswordChange, false);
     assert.equal('initialPassword' in studentLoginBody, false);
 
-    const blockedDashRes = await fetch(`${baseUrl}/api/student/dashboard`, {
+    const initialDashRes = await fetch(`${baseUrl}/api/student/dashboard`, {
       headers: { Authorization: `Bearer ${studentLoginBody.token}` },
     });
-    assert.equal(blockedDashRes.status, 403);
-    const blockedDashBody = await blockedDashRes.json();
-    assert.equal(blockedDashBody.error.code, 'PASSWORD_CHANGE_REQUIRED');
+    assert.equal(initialDashRes.status, 200);
+    const initialDashBody = await initialDashRes.json();
+    assert.equal(initialDashBody.student.studentId, 'stu26a0001');
 
-    // 7. Student changes password -> old token revoked, new token accesses Student Dashboard
+    // 7. Student can optionally change password -> old token revoked, new token continues accessing Student Dashboard
     const changeRes = await fetch(`${baseUrl}/api/auth/change-password`, {
       method: 'POST',
       headers: {
