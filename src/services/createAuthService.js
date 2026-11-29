@@ -94,6 +94,12 @@ export function createAuthService({
         body: { identifier, password },
       });
     },
+    loginStudent({ identifier, password }) {
+      return request('/api/auth/student/login', {
+        method: 'POST',
+        body: { identifier, password },
+      });
+    },
     fetchCurrentUser(token) {
       return request('/api/auth/me', {
         method: 'GET',
@@ -108,6 +114,12 @@ export function createAuthService({
     },
     fetchTeacherDashboard(token) {
       return request('/api/teacher/dashboard', {
+        method: 'GET',
+        token,
+      });
+    },
+    fetchStudentDashboard(token) {
+      return request('/api/student/dashboard', {
         method: 'GET',
         token,
       });
