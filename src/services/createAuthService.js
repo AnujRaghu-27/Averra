@@ -112,6 +112,55 @@ export function createAuthService({
         token,
       });
     },
+    fetchAdminTeachers(token, { search = '', status = 'all' } = {}) {
+      const params = new URLSearchParams();
+      if (typeof search === 'string' && search.trim()) {
+        params.set('search', search.trim());
+      }
+      if (status && status !== 'all') {
+        params.set('status', status);
+      }
+      const query = params.toString();
+      return request(`/api/admin/teachers${query ? `?${query}` : ''}`, {
+        method: 'GET',
+        token,
+      });
+    },
+    createAdminTeacher(token, { name, teacherId, email, password }) {
+      return request('/api/admin/teachers', {
+        method: 'POST',
+        token,
+        body: { name, teacherId, email, password },
+      });
+    },
+    fetchAdminTeacherDetails(token, accountId) {
+      return request(`/api/admin/teachers/${encodeURIComponent(accountId)}`, {
+        method: 'GET',
+        token,
+      });
+    },
+    activateAdminTeacher(token, accountId) {
+      return request(`/api/admin/teachers/${encodeURIComponent(accountId)}/activate`, {
+        method: 'PATCH',
+        token,
+      });
+    },
+    deactivateAdminTeacher(token, accountId) {
+      return request(`/api/admin/teachers/${encodeURIComponent(accountId)}/deactivate`, {
+        method: 'PATCH',
+        token,
+      });
+    },
+    resetAdminTeacherPassword(token, accountId, { newPassword }) {
+      return request(
+        `/api/admin/teachers/${encodeURIComponent(accountId)}/reset-password`,
+        {
+          method: 'POST',
+          token,
+          body: { newPassword },
+        }
+      );
+    },
     fetchTeacherDashboard(token) {
       return request('/api/teacher/dashboard', {
         method: 'GET',
