@@ -698,3 +698,177 @@ test('accountStore validates year/series directly and rolls over series after st
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Admin dashboard API returns accurate overview metrics, handles empty state, counts inactive accounts, and isolates non-admins', async () => {
+  const tmpDir = await createTempDir();
+  const storageFilePath = path.join(tmpDir, 'accounts.json');
+  const revocationFilePath = path.join(tmpDir, 'revoked-tokens.json');
+  const store = createAccountStore(storageFilePath);
+  const revocationStore = createTokenRevocationStore(revocationFilePath);
+
+  await store.init();
+  await ensureInitialAdmin({
+    store,
+    adminConfig: {
+      name: 'Principal Admin',
+      adminId: 'ADM-001',
+      email: 'admin@averra.edu',
+      password: 'AdminSecretPassword#1',
+    },
+  });
+
+  const authService = createAuthService({ store, revocationStore });
+  const adminService = createAdminService({ store });
+  const authMiddleware = createAuthMiddleware({ store, revocationStore });
+  const app = createApp({
+    customAuthRouter: createAuthRouter({
+      service: authService,
+      authGuard: authMiddleware.authenticate,
+    }),
+    customAdminRouter: createAdminRouter({
+      service: adminService,
+      authGuard: authMiddleware.authenticate,
+      roleGuard: authMiddleware.authorizeRoles,
+    }),
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Unauthenticated access is blocked
+    const unauthRes = await fetch(`${baseUrl}/api/admin/dashboard`);
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Admin logs in -> initial empty account state returns zeroes and empty recentAccounts
+    const adminLoginRes = await fetch(`${baseUrl}/api/auth/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'ADM-001', password: 'AdminSecretPassword#1' }),
+    });
+    assert.equal(adminLoginRes.status, 200);
+    const adminLogin = await adminLoginRes.json();
+
+    const emptyDashRes = await fetch(`${baseUrl}/api/admin/dashboard`, {
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    });
+    assert.equal(emptyDashRes.status, 200);
+    const emptyDash = await emptyDashRes.json();
+    assert.deepEqual(emptyDash.overview, {
+      totalTeachers: 0,
+      totalStudents: 0,
+      activeAccounts: 0,
+      inactiveAccounts: 0,
+      recentAccounts: [],
+    });
+
+    // 3. Create 1 active teacher, 1 inactive teacher, and 2 students (1 later deactivated)
+    const activeTeacherRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({
+        role: 'teacher',
+        name: 'Active Teacher',
+        roleId: 'TCH-011',
+        email: 'tch11@averra.edu',
+        password: 'TeacherPass#11',
+      }),
+    });
+    assert.equal(activeTeacherRes.status, 201);
+    const activeTeacher = await activeTeacherRes.json();
+
+    await store.createAccount(
+      ROLES.TEACHER,
+      createTeacherRecord({
+        name: 'Inactive Teacher',
+        teacherId: 'TCH-012',
+        email: 'tch12@averra.edu',
+        passwordHash: await hashPassword('TeacherPass#12', 10),
+        status: ACCOUNT_STATUS.INACTIVE,
+        mustChangePassword: true,
+      })
+    );
+
+    const firstStudentRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Student One', year: '26', series: 'a' }),
+    });
+    assert.equal(firstStudentRes.status, 201);
+    const firstStudent = await firstStudentRes.json();
+
+    const secondStudentRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Student Two', year: '26', series: 'a' }),
+    });
+    assert.equal(secondStudentRes.status, 201);
+
+    const deactivateStudentRes = await fetch(
+      `${baseUrl}/api/admin/accounts/${firstStudent.account.id}/status`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminLogin.token}`,
+        },
+        body: JSON.stringify({ status: 'inactive' }),
+      }
+    );
+    assert.equal(deactivateStudentRes.status, 200);
+
+    // 4. Overview updates dynamically with exact counts & recentAccounts without passwordHash
+    const populatedDashRes = await fetch(`${baseUrl}/api/admin/dashboard`, {
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    });
+    assert.equal(populatedDashRes.status, 200);
+    const populatedDash = await populatedDashRes.json();
+    assert.equal(populatedDash.overview.totalTeachers, 2);
+    assert.equal(populatedDash.overview.totalStudents, 2);
+    assert.equal(populatedDash.overview.activeAccounts, 2);
+    assert.equal(populatedDash.overview.inactiveAccounts, 2);
+    assert.equal(populatedDash.overview.recentAccounts.length, 4);
+    for (const item of populatedDash.overview.recentAccounts) {
+      assert.equal('passwordHash' in item, false);
+      assert.ok(item.institutionalId);
+      assert.ok(item.createdAt);
+    }
+
+    // 5. Teacher and Student tokens are rejected with 403 FORBIDDEN on /api/admin/dashboard
+    const teacherLoginRes = await fetch(`${baseUrl}/api/auth/teacher/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'TCH-011', password: 'TeacherPass#11' }),
+    });
+    const teacherLogin = await teacherLoginRes.json();
+    const teacherAdminDashRes = await fetch(`${baseUrl}/api/admin/dashboard`, {
+      headers: { Authorization: `Bearer ${teacherLogin.token}` },
+    });
+    assert.equal(teacherAdminDashRes.status, 403);
+
+    const studentLoginRes = await fetch(`${baseUrl}/api/auth/student/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'stu26a0002', password: 'stu26a0002' }),
+    });
+    const studentLogin = await studentLoginRes.json();
+    const studentAdminDashRes = await fetch(`${baseUrl}/api/admin/dashboard`, {
+      headers: { Authorization: `Bearer ${studentLogin.token}` },
+    });
+    assert.equal(studentAdminDashRes.status, 403);
+    assert.ok(activeTeacher.account.id);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
