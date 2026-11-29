@@ -23,7 +23,9 @@ function sortAccountsNewestFirst(accounts) {
 function createAdminService({ store = accountStore } = {}) {
   async function getDashboardSummary(adminUser) {
     const accounts = await store.getAllAccounts();
-    const managedAccounts = [...accounts.teachers, ...accounts.students];
+    const institutionalTeachers = accounts.teachers.filter((a) => !a.isDemo);
+    const institutionalStudents = accounts.students.filter((a) => !a.isDemo);
+    const managedAccounts = [...institutionalTeachers, ...institutionalStudents];
     const activeAccounts = managedAccounts.filter(
       (account) => account.status === ACCOUNT_STATUS.ACTIVE
     ).length;
@@ -50,14 +52,14 @@ function createAdminService({ store = accountStore } = {}) {
       admin: adminUser,
       summary: {
         admins: accounts.admins.length,
-        teachers: accounts.teachers.length,
-        students: accounts.students.length,
+        teachers: institutionalTeachers.length,
+        students: institutionalStudents.length,
         active: activeAccounts,
         inactive: inactiveAccounts,
       },
       overview: {
-        totalTeachers: accounts.teachers.length,
-        totalStudents: accounts.students.length,
+        totalTeachers: institutionalTeachers.length,
+        totalStudents: institutionalStudents.length,
         activeAccounts,
         inactiveAccounts,
         recentAccounts,
@@ -75,8 +77,8 @@ function createAdminService({ store = accountStore } = {}) {
     }
 
     const accounts = await store.getAllAccounts();
-    const teachers = accounts.teachers.map(sanitizeAccount);
-    const students = accounts.students.map(sanitizeAccount);
+    const teachers = accounts.teachers.filter((a) => !a.isDemo).map(sanitizeAccount);
+    const students = accounts.students.filter((a) => !a.isDemo).map(sanitizeAccount);
 
     if (role === ROLES.TEACHER) {
       return { accounts: teachers };
@@ -224,7 +226,8 @@ function createAdminService({ store = accountStore } = {}) {
       );
     }
 
-    const records = await store.getAccountsByRole(role);
+    const allRoleRecords = await store.getAccountsByRole(role);
+    const records = allRoleRecords.filter((item) => !item.isDemo);
     const activeCount = records.filter((item) => item.status === ACCOUNT_STATUS.ACTIVE).length;
     const inactiveCount = records.filter(
       (item) => item.status === ACCOUNT_STATUS.INACTIVE
@@ -446,8 +449,69 @@ function createAdminService({ store = accountStore } = {}) {
     };
   }
 
+  async function getAdminSettings(adminUser) {
+    const accounts = await store.getAllAccounts();
+    const year = String(new Date().getFullYear()).slice(-2);
+    const preview = await store.previewNextStudentCredentials({ year, series: 'a' });
+    return {
+      admin: adminUser,
+      policy: {
+        institutionDomain: 'averra.edu',
+        studentIdPrefix: `stu${year}a`,
+        nextStudentIdPreview: preview.studentId,
+        passwordMinLength: 8,
+        sessionStorageMode: 'json-file',
+      },
+      counts: {
+        admins: accounts.admins.length,
+        teachers: accounts.teachers.filter((a) => !a.isDemo).length,
+        students: accounts.students.filter((a) => !a.isDemo).length,
+      },
+    };
+  }
+
+  async function updateAdminProfile({ adminId, name, email }) {
+    const existing = await store.findById(adminId);
+    if (!existing || existing.role !== ROLES.ADMIN) {
+      throw new AppError('Administrator account not found.', 404, 'ACCOUNT_NOT_FOUND');
+    }
+
+    const trimmedName = typeof name === 'string' ? name.trim() : existing.name;
+    const targetEmail =
+      typeof email === 'string' && email.trim()
+        ? email.trim().toLowerCase()
+        : existing.email;
+
+    if (!trimmedName || trimmedName.length < 2) {
+      throw new AppError(
+        'Administrator full name must be at least 2 characters.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    if (!EMAIL_PATTERN.test(targetEmail)) {
+      throw new AppError('Please enter a valid institutional email.', 400, 'VALIDATION_ERROR');
+    }
+
+    try {
+      const updated = await store.updateAdminProfile(adminId, {
+        name: trimmedName,
+        email: targetEmail,
+      });
+      return { admin: sanitizeAccount(updated) };
+    } catch (error) {
+      if (error.code === 'DUPLICATE_EMAIL') {
+        throw new AppError(error.message, 409, 'DUPLICATE_EMAIL');
+      }
+      throw error;
+    }
+  }
+
   return {
     getDashboardSummary,
+    getAdminSettings,
+    updateAdminProfile,
     listAccounts,
     listTeachers,
     listStudents,

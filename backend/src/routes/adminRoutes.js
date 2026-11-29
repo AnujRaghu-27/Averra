@@ -64,6 +64,27 @@ function createAdminRouter({
   );
 
   router.get(
+    '/settings',
+    asyncHandler(async (req, res) => {
+      const result = await service.getAdminSettings(req.user);
+      res.status(200).json(result);
+    })
+  );
+
+  router.patch(
+    '/profile',
+    asyncHandler(async (req, res) => {
+      const { name, email } = req.body || {};
+      const result = await service.updateAdminProfile({
+        adminId: req.user.id,
+        name,
+        email,
+      });
+      res.status(200).json(result);
+    })
+  );
+
+  router.get(
     '/accounts',
     asyncHandler(async (req, res) => {
       const { role } = req.query || {};
