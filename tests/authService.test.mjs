@@ -465,3 +465,40 @@ test('Stage 2 mobile Student authentication supports loginStudent, fetchStudentD
     await cleanup();
   }
 });
+
+test('Stage 3 mobile Student Login UI and Student Dashboard screens wire auth flows and honest empty states', async () => {
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const [welcomeSource, studentLoginSource, studentDashboardSource] = await Promise.all([
+    fs.readFile(path.join(projectRoot, 'src/app/index.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/student-login.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/student-dashboard.js'), 'utf8'),
+  ]);
+
+  // Welcome screen connects Continue as Student -> /student-login without breaking Teacher flow
+  assert.match(welcomeSource, /title="Continue as Student"/);
+  assert.match(welcomeSource, /onPress=\{\(\)\s*=>\s*router\.push\('\/student-login'\)\}/);
+  assert.match(welcomeSource, /onPress=\{\(\)\s*=>\s*router\.push\('\/institution-login'\)\}/);
+
+  // Student login screen uses signInStudent, handles redirects, Forgot Password notice, and no sign-up
+  assert.match(studentLoginSource, /signInStudent\(/);
+  assert.match(studentLoginSource, /\/change-password/);
+  assert.match(studentLoginSource, /\/student-dashboard/);
+  assert.match(studentLoginSource, /Forgot Password\?/);
+  assert.match(studentLoginSource, /adminSession/);
+  assert.match(studentLoginSource, /<Redirect href="\/admin-portal\/dashboard" \/>/);
+  assert.match(studentLoginSource, /'\/teacher-dashboard'/);
+  assert.doesNotMatch(studentLoginSource, /\b(Sign Up|Create Account|Register)\b/i);
+
+  // Student dashboard uses verifyStudentAccess, signOutStudent, route guards, and honest empty states
+  assert.match(studentDashboardSource, /verifyStudentAccess\(/);
+  assert.match(studentDashboardSource, /signOutStudent\(/);
+  assert.match(studentDashboardSource, /requiresPasswordChange/);
+  assert.match(studentDashboardSource, /<Redirect href="\/change-password" \/>/);
+  assert.match(studentDashboardSource, /attendanceSummary/);
+  assert.match(studentDashboardSource, /classes/);
+  assert.match(studentDashboardSource, /recentAttendance/);
+  assert.match(studentDashboardSource, /No attendance summary yet/);
+  assert.match(studentDashboardSource, /No enrolled classes yet/);
+  assert.match(studentDashboardSource, /No recent attendance records/);
+  assert.doesNotMatch(studentDashboardSource, />\s*\d+\s*%</);
+});
