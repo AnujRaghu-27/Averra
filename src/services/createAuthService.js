@@ -19,15 +19,27 @@ export function createAuthService({
 
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
 
-  async function request(path, { method = 'GET', body, token } = {}) {
+  async function request(
+    path,
+    {
+      method = 'GET',
+      body,
+      rawBody,
+      token,
+      extraHeaders = {},
+      responseType = 'json',
+      requestTimeoutMs = timeoutMs,
+    } = {}
+  ) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
 
     const headers = {
-      Accept: 'application/json',
+      Accept: responseType === 'text' ? 'text/csv, text/plain, application/json' : 'application/json',
+      ...extraHeaders,
     };
 
-    if (body !== undefined) {
+    if (body !== undefined && rawBody === undefined) {
       headers['Content-Type'] = 'application/json';
     }
 
@@ -35,12 +47,19 @@ export function createAuthService({
       headers.Authorization = `Bearer ${token}`;
     }
 
+    const requestBody =
+      rawBody !== undefined
+        ? rawBody
+        : body !== undefined
+          ? JSON.stringify(body)
+          : undefined;
+
     let response;
     try {
       response = await fetchImpl(`${normalizedBaseUrl}${path}`, {
         method,
         headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
+        body: requestBody,
         signal: controller.signal,
       });
     } catch {
@@ -57,24 +76,41 @@ export function createAuthService({
 
     clearTimeout(timer);
 
-    let payload = null;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-
     if (!response.ok) {
+      let errorPayload = null;
+      try {
+        errorPayload = await response.json();
+      } catch {
+        errorPayload = null;
+      }
+
       const errorMessage =
-        payload?.error?.message ||
+        errorPayload?.error?.message ||
         `Request failed with status ${response.status}.`;
-      const errorCode = payload?.error?.code || 'API_ERROR';
+      const errorCode = errorPayload?.error?.code || 'API_ERROR';
 
       throw new ApiError(errorMessage, {
         status: response.status,
         code: errorCode,
         isNetworkError: false,
       });
+    }
+
+    if (responseType === 'text') {
+      const text = await response.text();
+      const disposition = response.headers?.get?.('content-disposition') || '';
+      const nameMatch = /filename="([^"]+)"/i.exec(disposition);
+      return {
+        text,
+        fileName: nameMatch ? nameMatch[1] : 'averra-student-import-report.csv',
+      };
+    }
+
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
     }
 
     return payload;
@@ -211,6 +247,60 @@ export function createAuthService({
         `/api/admin/students/${encodeURIComponent(accountId)}/reset-password`,
         {
           method: 'POST',
+          token,
+        }
+      );
+    },
+    extractBulkStudentImport(token, fileInput) {
+      const formData = new FormData();
+      if (fileInput?.blob) {
+        formData.append('file', fileInput.blob, fileInput.name);
+      } else {
+        formData.append('file', {
+          uri: fileInput.uri,
+          name: fileInput.name,
+          type: fileInput.mimeType || 'application/octet-stream',
+        });
+      }
+
+      return request('/api/admin/students/import/extract', {
+        method: 'POST',
+        token,
+        rawBody: formData,
+        requestTimeoutMs: 60000,
+      });
+    },
+    validateBulkStudentImport(token, { records }) {
+      return request('/api/admin/students/import/validate', {
+        method: 'POST',
+        token,
+        body: { records },
+        requestTimeoutMs: 30000,
+      });
+    },
+    commitBulkStudentImport(token, { records, idempotencyKey }) {
+      return request('/api/admin/students/import/commit', {
+        method: 'POST',
+        token,
+        body: { records, idempotencyKey },
+        requestTimeoutMs: 60000,
+      });
+    },
+    downloadBulkImportReport(token, reportId) {
+      return request(
+        `/api/admin/students/import/reports/${encodeURIComponent(reportId)}`,
+        {
+          method: 'GET',
+          token,
+          responseType: 'text',
+        }
+      );
+    },
+    clearBulkImportReport(token, reportId) {
+      return request(
+        `/api/admin/students/import/reports/${encodeURIComponent(reportId)}`,
+        {
+          method: 'DELETE',
           token,
         }
       );
