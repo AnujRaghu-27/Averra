@@ -5,7 +5,7 @@ import { COLORS } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
 
 export default function AdminPortalIndex() {
-  const { adminSession, session, isRestoring } = useAuth();
+  const { adminSession, session, studentSession, isRestoring } = useAuth();
 
   if (isRestoring) {
     return (
@@ -17,6 +17,16 @@ export default function AdminPortalIndex() {
 
   if (adminSession?.user?.role === 'admin') {
     return <Redirect href="/admin-portal/dashboard" />;
+  }
+
+  if (studentSession?.user?.role === 'student') {
+    return (
+      <Redirect
+        href={
+          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
+        }
+      />
+    );
   }
 
   if (session?.user?.role === 'teacher') {

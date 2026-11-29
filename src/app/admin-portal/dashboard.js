@@ -16,8 +16,14 @@ import { useAuth } from '../../context/AuthContext';
 
 export default function AdminDashboardScreen() {
   const router = useRouter();
-  const { adminSession, session, isRestoring, verifyAdminAccess, signOutAdmin } =
-    useAuth();
+  const {
+    adminSession,
+    session,
+    studentSession,
+    isRestoring,
+    verifyAdminAccess,
+    signOutAdmin,
+  } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
@@ -79,6 +85,16 @@ export default function AdminDashboardScreen() {
     return (
       <Redirect
         href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
+      />
+    );
+  }
+
+  if (studentSession?.user?.role === 'student') {
+    return (
+      <Redirect
+        href={
+          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
+        }
       />
     );
   }
