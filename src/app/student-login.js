@@ -46,21 +46,11 @@ export default function StudentLoginScreen() {
   }
 
   if (session?.user?.role === 'teacher') {
-    return (
-      <Redirect
-        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
-      />
-    );
+    return <Redirect href="/teacher-dashboard" />;
   }
 
   if (studentSession?.user?.role === 'student') {
-    return (
-      <Redirect
-        href={
-          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
-        }
-      />
-    );
+    return <Redirect href="/student-dashboard" />;
   }
 
   const handleBack = () => {
@@ -89,16 +79,12 @@ export default function StudentLoginScreen() {
     setIsSubmitting(true);
 
     try {
-      const result = await signInStudent({
+      await signInStudent({
         identifier: trimmedIdentifier,
         password,
       });
 
-      if (result.requiresPasswordChange) {
-        router.replace('/change-password');
-      } else {
-        router.replace('/student-dashboard');
-      }
+      router.replace('/student-dashboard');
     } catch (error) {
       setErrorMessage(
         error?.message || 'Unable to sign in right now. Please try again.'

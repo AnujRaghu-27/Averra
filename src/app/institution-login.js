@@ -46,21 +46,11 @@ export default function InstitutionLoginScreen() {
   }
 
   if (studentSession?.user?.role === 'student') {
-    return (
-      <Redirect
-        href={
-          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
-        }
-      />
-    );
+    return <Redirect href="/student-dashboard" />;
   }
 
   if (session?.user?.role === 'teacher') {
-    return (
-      <Redirect
-        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
-      />
-    );
+    return <Redirect href="/teacher-dashboard" />;
   }
 
   const handleBack = () => {
@@ -96,8 +86,6 @@ export default function InstitutionLoginScreen() {
 
       if (result.role === 'admin') {
         router.replace('/admin-portal/dashboard');
-      } else if (result.requiresPasswordChange) {
-        router.replace('/change-password');
       } else {
         router.replace('/teacher-dashboard');
       }

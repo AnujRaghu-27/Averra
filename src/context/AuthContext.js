@@ -81,7 +81,7 @@ export function AuthProvider({ children }) {
             setStudentSession({
               token: storedStudentToken,
               user: studentUser,
-              requiresPasswordChange: Boolean(studentUser.mustChangePassword),
+              requiresPasswordChange: false,
             });
             setSession(null);
             setAdminSession(null);
@@ -114,7 +114,7 @@ export function AuthProvider({ children }) {
       setSession({
         token: storedToken,
         user,
-        requiresPasswordChange: Boolean(user.mustChangePassword),
+        requiresPasswordChange: false,
       });
       setStudentSession(null);
       setAdminSession(null);
@@ -188,7 +188,7 @@ export function AuthProvider({ children }) {
                 ? {
                     ...prev,
                     user,
-                    requiresPasswordChange: Boolean(user.mustChangePassword),
+                    requiresPasswordChange: false,
                   }
                 : prev
             );
@@ -213,7 +213,7 @@ export function AuthProvider({ children }) {
                 ? {
                     ...prev,
                     user,
-                    requiresPasswordChange: Boolean(user.mustChangePassword),
+                    requiresPasswordChange: false,
                   }
                 : prev
             );
@@ -274,14 +274,14 @@ export function AuthProvider({ children }) {
         const nextTeacherSession = {
           token: data.token,
           user: data.user,
-          requiresPasswordChange: Boolean(data.requiresPasswordChange),
+          requiresPasswordChange: false,
         };
         await sessionStorage.saveToken(data.token);
         setSession(nextTeacherSession);
 
         return {
           role: 'teacher',
-          requiresPasswordChange: nextTeacherSession.requiresPasswordChange,
+          requiresPasswordChange: false,
           user: data.user,
         };
       }
@@ -304,7 +304,7 @@ export function AuthProvider({ children }) {
       const nextStudentSession = {
         token: data.token,
         user: data.user,
-        requiresPasswordChange: Boolean(data.requiresPasswordChange),
+        requiresPasswordChange: false,
       };
 
       await sessionStorage.saveStudentToken(data.token);
@@ -312,7 +312,7 @@ export function AuthProvider({ children }) {
 
       return {
         role: 'student',
-        requiresPasswordChange: nextStudentSession.requiresPasswordChange,
+        requiresPasswordChange: false,
         user: data.user,
       };
     },
@@ -383,7 +383,7 @@ export function AuthProvider({ children }) {
         const nextState = {
           token: data.token,
           user: data.user,
-          requiresPasswordChange: Boolean(data.user?.mustChangePassword),
+          requiresPasswordChange: false,
         };
 
         if (activeRole === 'student') {
@@ -429,18 +429,14 @@ export function AuthProvider({ children }) {
             ? {
                 ...prev,
                 user: data.teacher,
-                requiresPasswordChange: Boolean(data.teacher.mustChangePassword),
+                requiresPasswordChange: false,
               }
             : prev
         );
       }
       return data;
     } catch (error) {
-      if (error?.code === 'PASSWORD_CHANGE_REQUIRED') {
-        setSession((prev) =>
-          prev ? { ...prev, requiresPasswordChange: true } : prev
-        );
-      } else if (isAuthInvalidError(error)) {
+      if (isAuthInvalidError(error)) {
         await clearLocalSession();
       }
       throw error;
@@ -460,18 +456,14 @@ export function AuthProvider({ children }) {
             ? {
                 ...prev,
                 user: data.student,
-                requiresPasswordChange: Boolean(data.student.mustChangePassword),
+                requiresPasswordChange: false,
               }
             : prev
         );
       }
       return data;
     } catch (error) {
-      if (error?.code === 'PASSWORD_CHANGE_REQUIRED') {
-        setStudentSession((prev) =>
-          prev ? { ...prev, requiresPasswordChange: true } : prev
-        );
-      } else if (isAuthInvalidError(error)) {
+      if (isAuthInvalidError(error)) {
         await clearStudentSession();
       }
       throw error;

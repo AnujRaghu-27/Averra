@@ -26,21 +26,11 @@ export default function WelcomeScreen() {
   }
 
   if (studentSession?.user?.role === 'student') {
-    return (
-      <Redirect
-        href={
-          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
-        }
-      />
-    );
+    return <Redirect href="/student-dashboard" />;
   }
 
   if (session?.user?.role === 'teacher') {
-    return (
-      <Redirect
-        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
-      />
-    );
+    return <Redirect href="/teacher-dashboard" />;
   }
 
   return (
