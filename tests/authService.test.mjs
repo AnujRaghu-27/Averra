@@ -604,8 +604,104 @@ test('Admin Dashboard Overview API, dynamic stat updates, and section navigation
   assert.match(adminDashSource, /No accounts created yet/);
   assert.match(adminDashSource, /ADMIN_SECTIONS/);
 
-  assert.match(teachersRouteSource, /sectionKey="teachers"/);
+  assert.match(teachersRouteSource, /activeSectionKey="teachers"/);
   assert.match(studentsRouteSource, /sectionKey="students"/);
   assert.match(importRouteSource, /sectionKey="import-students"/);
   assert.match(settingsRouteSource, /sectionKey="settings"/);
+});
+
+test('Admin Teacher Management mobile client and UI screens integrate create, search/filter, details, status toggle, and password reset', async () => {
+  const { baseUrl, cleanup } = await createIsolatedTestServer();
+  const mobileAuth = createAuthService({ baseUrl });
+
+  try {
+    const adminLogin = await mobileAuth.loginInstitution({
+      identifier: 'ADM-001',
+      password: 'AdminPassword#2026',
+    });
+
+    // 1. Mobile client creates Teacher and retrieves list + filtered list
+    const created = await mobileAuth.createAdminTeacher(adminLogin.token, {
+      name: 'Prof. Nikhil Sen',
+      teacherId: 'TCH-401',
+      email: 'nikhil@averra.edu',
+      password: 'NikhilInit#401',
+    });
+    assert.equal(created.teacher.teacherId, 'TCH-401');
+    assert.equal(created.teacher.status, ACCOUNT_STATUS.ACTIVE);
+
+    const listAll = await mobileAuth.fetchAdminTeachers(adminLogin.token);
+    assert.equal(listAll.summary.total, 3);
+    assert.equal(listAll.summary.active, 2);
+    assert.equal(listAll.summary.inactive, 1);
+
+    const filtered = await mobileAuth.fetchAdminTeachers(adminLogin.token, {
+      search: 'TCH-401',
+      status: 'active',
+    });
+    assert.equal(filtered.teachers.length, 1);
+    assert.equal(filtered.teachers[0].email, 'nikhil@averra.edu');
+
+    // 2. Details, deactivate -> blocked login, activate -> allowed login, reset password -> login works
+    const details = await mobileAuth.fetchAdminTeacherDetails(
+      adminLogin.token,
+      created.teacher.id
+    );
+    assert.equal(details.teacher.teacherId, 'TCH-401');
+
+    const deactivated = await mobileAuth.deactivateAdminTeacher(
+      adminLogin.token,
+      created.teacher.id
+    );
+    assert.equal(deactivated.teacher.status, ACCOUNT_STATUS.INACTIVE);
+
+    await assert.rejects(
+      () =>
+        mobileAuth.loginInstitution({
+          identifier: 'TCH-401',
+          password: 'NikhilInit#401',
+        }),
+      (err) => err instanceof ApiError && err.status === 403 && err.code === 'ACCOUNT_INACTIVE'
+    );
+
+    await mobileAuth.activateAdminTeacher(adminLogin.token, created.teacher.id);
+    await mobileAuth.resetAdminTeacherPassword(adminLogin.token, created.teacher.id, {
+      newPassword: 'NikhilReset#402',
+    });
+
+    const relogin = await mobileAuth.loginInstitution({
+      identifier: 'nikhil@averra.edu',
+      password: 'NikhilReset#402',
+    });
+    assert.equal(relogin.user.teacherId, 'TCH-401');
+  } finally {
+    await cleanup();
+  }
+
+  // 3. Verify Teacher Management UI & Details screen wiring and Admin guards
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const [teachersSource, teacherDetailsSource, subpageLayoutSource] = await Promise.all([
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/teachers.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/teacher-details.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/components/AdminSubpageLayout.js'), 'utf8'),
+  ]);
+
+  assert.match(subpageLayoutSource, /redirectHref:\s*'\/teacher-dashboard'/);
+  assert.match(subpageLayoutSource, /redirectHref:\s*'\/student-dashboard'/);
+  assert.match(subpageLayoutSource, /redirectHref:\s*'\/'/);
+
+  assert.match(teachersSource, /useAdminPortalGuard\(/);
+  assert.match(teachersSource, /fetchAdminTeachers\(/);
+  assert.match(teachersSource, /createAdminTeacher\(/);
+  assert.match(teachersSource, /Create Teacher/);
+  assert.match(teachersSource, /Teacher Account Created/);
+  assert.match(teachersSource, /\/admin-portal\/teacher-details/);
+
+  assert.match(teacherDetailsSource, /useAdminPortalGuard\(/);
+  assert.match(teacherDetailsSource, /fetchAdminTeacherDetails\(/);
+  assert.match(teacherDetailsSource, /activateAdminTeacher\(/);
+  assert.match(teacherDetailsSource, /deactivateAdminTeacher\(/);
+  assert.match(teacherDetailsSource, /resetAdminTeacherPassword\(/);
+  assert.match(teacherDetailsSource, /Alert\.alert\(/);
+  assert.match(teacherDetailsSource, /Password Reset Complete/);
 });
