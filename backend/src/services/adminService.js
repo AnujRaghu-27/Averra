@@ -10,6 +10,15 @@ const { hashPassword } = require('./passwordService');
 
 const STUDENT_YEAR_PATTERN = /^\d{2}$/;
 const STUDENT_SERIES_PATTERN = /^[a-z]$/i;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function sortAccountsNewestFirst(accounts) {
+  return [...accounts].sort((a, b) => {
+    const aTime = Date.parse(a.createdAt || '') || 0;
+    const bTime = Date.parse(b.createdAt || '') || 0;
+    return bTime - aTime;
+  });
+}
 
 function createAdminService({ store = accountStore } = {}) {
   async function getDashboardSummary(adminUser) {
@@ -138,12 +147,12 @@ function createAdminService({ store = accountStore } = {}) {
       typeof roleId !== 'string' ||
       !roleId.trim() ||
       typeof email !== 'string' ||
-      !email.trim() ||
+      !EMAIL_PATTERN.test(email.trim()) ||
       typeof password !== 'string' ||
       password.length < 8
     ) {
       throw new AppError(
-        'Name, ID, institutional email, and a password of at least 8 characters are required.',
+        'Name, Teacher ID, valid institutional email, and a password of at least 8 characters are required.',
         400,
         'VALIDATION_ERROR'
       );
@@ -170,7 +179,79 @@ function createAdminService({ store = accountStore } = {}) {
     }
   }
 
-  async function updateAccountStatus({ accountId, status }) {
+  async function findManagedAccount(accountId, expectedRole = null) {
+    const existing = await store.findById(accountId);
+    if (!existing || (expectedRole && existing.role !== expectedRole)) {
+      throw new AppError(
+        expectedRole === ROLES.TEACHER ? 'Teacher account not found.' : 'Account not found.',
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+    }
+    return existing;
+  }
+
+  async function listTeachers({ search = '', status = 'all' } = {}) {
+    const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : 'all';
+    if (!['all', ACCOUNT_STATUS.ACTIVE, ACCOUNT_STATUS.INACTIVE].includes(normalizedStatus)) {
+      throw new AppError(
+        'Status filter must be all, active, or inactive.',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+
+    const teachers = await store.getAccountsByRole(ROLES.TEACHER);
+    const activeCount = teachers.filter((item) => item.status === ACCOUNT_STATUS.ACTIVE).length;
+    const inactiveCount = teachers.filter(
+      (item) => item.status === ACCOUNT_STATUS.INACTIVE
+    ).length;
+
+    const query = typeof search === 'string' ? search.trim().toLowerCase() : '';
+    const filtered = sortAccountsNewestFirst(teachers).filter((teacher) => {
+      if (normalizedStatus !== 'all' && teacher.status !== normalizedStatus) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      const haystack = [teacher.name, teacher.teacherId, teacher.email]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+
+    return {
+      teachers: filtered.map(sanitizeAccount),
+      summary: {
+        total: teachers.length,
+        active: activeCount,
+        inactive: inactiveCount,
+      },
+    };
+  }
+
+  async function getTeacherById(accountId) {
+    const teacher = await findManagedAccount(accountId, ROLES.TEACHER);
+    return { teacher: sanitizeAccount(teacher) };
+  }
+
+  async function createTeacher({ name, teacherId, email, password }) {
+    const created = await createManagedAccount({
+      role: ROLES.TEACHER,
+      name,
+      roleId: teacherId,
+      email,
+      password,
+    });
+    return {
+      teacher: created.account,
+      account: created.account,
+    };
+  }
+
+  async function updateAccountStatus({ accountId, status, expectedRole = null }) {
     if (![ACCOUNT_STATUS.ACTIVE, ACCOUNT_STATUS.INACTIVE].includes(status)) {
       throw new AppError(
         'Account status must be active or inactive.',
@@ -179,10 +260,7 @@ function createAdminService({ store = accountStore } = {}) {
       );
     }
 
-    const existing = await store.findById(accountId);
-    if (!existing) {
-      throw new AppError('Account not found.', 404, 'ACCOUNT_NOT_FOUND');
-    }
+    const existing = await findManagedAccount(accountId, expectedRole);
 
     if (existing.role === ROLES.ADMIN) {
       throw new AppError(
@@ -197,10 +275,13 @@ function createAdminService({ store = accountStore } = {}) {
       status,
     }));
 
-    return { account: sanitizeAccount(updated) };
+    const sanitized = sanitizeAccount(updated);
+    return expectedRole === ROLES.TEACHER
+      ? { teacher: sanitized, account: sanitized }
+      : { account: sanitized };
   }
 
-  async function resetAccountPassword({ accountId, newPassword }) {
+  async function resetAccountPassword({ accountId, newPassword, expectedRole = null }) {
     if (typeof newPassword !== 'string' || newPassword.length < 8) {
       throw new AppError(
         'New temporary password must be at least 8 characters.',
@@ -209,10 +290,7 @@ function createAdminService({ store = accountStore } = {}) {
       );
     }
 
-    const existing = await store.findById(accountId);
-    if (!existing) {
-      throw new AppError('Account not found.', 404, 'ACCOUNT_NOT_FOUND');
-    }
+    const existing = await findManagedAccount(accountId, expectedRole);
 
     if (existing.role === ROLES.ADMIN) {
       throw new AppError(
@@ -229,12 +307,18 @@ function createAdminService({ store = accountStore } = {}) {
       mustChangePassword: true,
     }));
 
-    return { account: sanitizeAccount(updated) };
+    const sanitized = sanitizeAccount(updated);
+    return expectedRole === ROLES.TEACHER
+      ? { teacher: sanitized, account: sanitized }
+      : { account: sanitized };
   }
 
   return {
     getDashboardSummary,
     listAccounts,
+    listTeachers,
+    getTeacherById,
+    createTeacher,
     createManagedAccount,
     updateAccountStatus,
     resetAccountPassword,
