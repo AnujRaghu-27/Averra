@@ -19,7 +19,15 @@ import { useAuth } from '../context/AuthContext';
 
 export default function ChangePasswordScreen() {
   const router = useRouter();
-  const { session, adminSession, isRestoring, completePasswordChange, signOut } = useAuth();
+  const {
+    session,
+    studentSession,
+    adminSession,
+    isRestoring,
+    completePasswordChange,
+    signOut,
+    signOutStudent,
+  } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
@@ -42,19 +50,34 @@ export default function ChangePasswordScreen() {
     return <Redirect href="/admin-portal/dashboard" />;
   }
 
-  if (!session || session.user?.role !== 'teacher') {
+  const activeSession =
+    studentSession?.user?.role === 'student'
+      ? studentSession
+      : session?.user?.role === 'teacher'
+        ? session
+        : null;
+
+  if (!activeSession) {
     return <Redirect href="/" />;
   }
 
-  if (!session.requiresPasswordChange) {
-    return <Redirect href="/teacher-dashboard" />;
+  const activeRole = activeSession.user.role;
+  const dashboardRoute =
+    activeRole === 'student' ? '/student-dashboard' : '/teacher-dashboard';
+
+  if (!activeSession.requiresPasswordChange) {
+    return <Redirect href={dashboardRoute} />;
   }
 
   const handleSignOut = async () => {
     if (isSubmitting) {
       return;
     }
-    await signOut();
+    if (activeRole === 'student') {
+      await signOutStudent();
+    } else {
+      await signOut();
+    }
     router.replace('/');
   };
 
@@ -87,11 +110,13 @@ export default function ChangePasswordScreen() {
     setIsSubmitting(true);
 
     try {
-      await completePasswordChange({
+      const updated = await completePasswordChange({
         currentPassword,
         newPassword,
       });
-      router.replace('/teacher-dashboard');
+      const nextRoute =
+        updated?.user?.role === 'student' ? '/student-dashboard' : '/teacher-dashboard';
+      router.replace(nextRoute);
     } catch (error) {
       setErrorMessage(
         error?.message || 'Unable to update your password. Please try again.'
@@ -146,7 +171,8 @@ export default function ChangePasswordScreen() {
               Change Your Password
             </Text>
             <Text style={styles.subtext}>
-              Set a personal password before accessing your Teacher Dashboard.
+              Set a personal password before accessing your{' '}
+              {activeRole === 'student' ? 'Student' : 'Teacher'} Dashboard.
             </Text>
           </View>
 
