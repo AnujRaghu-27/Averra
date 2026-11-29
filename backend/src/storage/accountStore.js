@@ -185,6 +185,127 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
     });
   }
 
+  function normalizeStudentSequenceOptions({
+    year = String(new Date().getFullYear()).slice(-2),
+    series = 'a',
+    domain = 'averra.edu',
+  } = {}) {
+    const normalizedYear =
+      typeof year === 'string' || typeof year === 'number' ? String(year).trim() : '';
+    if (!/^\d{2}$/.test(normalizedYear)) {
+      const err = new Error('Student registration year must be 2 digits.');
+      err.code = 'VALIDATION_ERROR';
+      throw err;
+    }
+
+    const normalizedSeries = typeof series === 'string' ? series.trim().toLowerCase() : '';
+    if (!/^[a-z]$/.test(normalizedSeries)) {
+      const err = new Error('Student series identifier must be a single letter (a-z).');
+      err.code = 'VALIDATION_ERROR';
+      throw err;
+    }
+
+    const normalizedDomain = typeof domain === 'string' ? domain.trim().toLowerCase() : '';
+    if (!normalizedDomain || /[\s@]/.test(normalizedDomain)) {
+      const err = new Error('Invalid institutional email domain.');
+      err.code = 'VALIDATION_ERROR';
+      throw err;
+    }
+
+    return { normalizedYear, normalizedSeries, normalizedDomain };
+  }
+
+  function allocateNextStudentIdentity(
+    store,
+    { normalizedYear, normalizedSeries, normalizedDomain }
+  ) {
+    const counterMap = { ...(store.counters?.students || {}) };
+    const allLists = [
+      store.accounts.admins,
+      store.accounts.teachers,
+      store.accounts.students,
+    ];
+
+    function getHighestSequenceForPrefix(targetPrefix) {
+      let highest = Number.isInteger(counterMap[targetPrefix]) ? counterMap[targetPrefix] : 0;
+      const pattern = new RegExp(`^${targetPrefix}(\\d{4})$`, 'i');
+
+      for (const existingStudent of store.accounts.students) {
+        const match = String(existingStudent.studentId || '').trim().match(pattern);
+        if (match) {
+          const parsed = Number.parseInt(match[1], 10);
+          if (parsed > highest) {
+            highest = parsed;
+          }
+        }
+      }
+
+      return highest;
+    }
+
+    let currentSeries = normalizedSeries;
+    let prefix = `stu${normalizedYear}${currentSeries}`;
+    let nextSequence = getHighestSequenceForPrefix(prefix) + 1;
+    let studentCode;
+    let email;
+
+    while (true) {
+      if (nextSequence > 9999) {
+        counterMap[prefix] = 9999;
+        if (currentSeries === 'z') {
+          const err = new Error(
+            `Student ID sequence exhausted for year ${normalizedYear}.`
+          );
+          err.code = 'SEQUENCE_EXHAUSTED';
+          throw err;
+        }
+        currentSeries = String.fromCharCode(currentSeries.charCodeAt(0) + 1);
+        prefix = `stu${normalizedYear}${currentSeries}`;
+        nextSequence = getHighestSequenceForPrefix(prefix) + 1;
+        continue;
+      }
+
+      const padded = String(nextSequence).padStart(4, '0');
+      studentCode = `${prefix}${padded}`;
+      email = `${studentCode}@${normalizedDomain}`;
+
+      const emailExists = allLists.some((list) =>
+        list.some((item) => normalizeEmail(item.email) === email)
+      );
+      const idExists = store.accounts.students.some(
+        (item) => String(item.studentId || '').trim().toLowerCase() === studentCode
+      );
+
+      if (!emailExists && !idExists) {
+        break;
+      }
+      nextSequence += 1;
+    }
+
+    counterMap[prefix] = nextSequence;
+    return {
+      studentCode,
+      email,
+      initialPassword: studentCode,
+      counterMap,
+    };
+  }
+
+  async function previewNextStudentCredentials(options = {}) {
+    const normalized = normalizeStudentSequenceOptions(options);
+    await fileManager.waitForIdle();
+    const store = await fileManager.readRaw();
+    const { studentCode, email, initialPassword } = allocateNextStudentIdentity(
+      store,
+      normalized
+    );
+    return {
+      studentId: studentCode,
+      email,
+      initialPassword,
+    };
+  }
+
   /**
    * Atomically allocates the next sequential Student ID (e.g. stu26a0001),
    * institutional email (stu26a0001@averra.edu), and hashed initial password inside
@@ -209,96 +330,13 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
       throw err;
     }
 
-    const normalizedYear = typeof year === 'string' || typeof year === 'number'
-      ? String(year).trim()
-      : '';
-    if (!/^\d{2}$/.test(normalizedYear)) {
-      const err = new Error('Student registration year must be 2 digits.');
-      err.code = 'VALIDATION_ERROR';
-      throw err;
-    }
-
-    const normalizedSeries = typeof series === 'string' ? series.trim().toLowerCase() : '';
-    if (!/^[a-z]$/.test(normalizedSeries)) {
-      const err = new Error('Student series identifier must be a single letter (a-z).');
-      err.code = 'VALIDATION_ERROR';
-      throw err;
-    }
-
-    const normalizedDomain = typeof domain === 'string' ? domain.trim().toLowerCase() : '';
-    if (!normalizedDomain || /[\s@]/.test(normalizedDomain)) {
-      const err = new Error('Invalid institutional email domain.');
-      err.code = 'VALIDATION_ERROR';
-      throw err;
-    }
-
-    function getHighestSequenceForPrefix(store, targetPrefix) {
-      const counterMap = store.counters?.students || {};
-      let highest = Number.isInteger(counterMap[targetPrefix]) ? counterMap[targetPrefix] : 0;
-      const pattern = new RegExp(`^${targetPrefix}(\\d{4})$`, 'i');
-
-      for (const existingStudent of store.accounts.students) {
-        const match = String(existingStudent.studentId || '').trim().match(pattern);
-        if (match) {
-          const parsed = Number.parseInt(match[1], 10);
-          if (parsed > highest) {
-            highest = parsed;
-          }
-        }
-      }
-
-      return highest;
-    }
+    const normalized = normalizeStudentSequenceOptions({ year, series, domain });
 
     return fileManager.withWriteLock(async () => {
       const store = await fileManager.readRaw();
-      const counterMap = { ...(store.counters?.students || {}) };
-      const allLists = [
-        store.accounts.admins,
-        store.accounts.teachers,
-        store.accounts.students,
-      ];
+      const { studentCode, email, initialPassword, counterMap } =
+        allocateNextStudentIdentity(store, normalized);
 
-      let currentSeries = normalizedSeries;
-      let prefix = `stu${normalizedYear}${currentSeries}`;
-      let nextSequence = getHighestSequenceForPrefix(store, prefix) + 1;
-      let studentCode;
-      let email;
-
-      while (true) {
-        if (nextSequence > 9999) {
-          counterMap[prefix] = 9999;
-          if (currentSeries === 'z') {
-            const err = new Error(
-              `Student ID sequence exhausted for year ${normalizedYear}.`
-            );
-            err.code = 'SEQUENCE_EXHAUSTED';
-            throw err;
-          }
-          currentSeries = String.fromCharCode(currentSeries.charCodeAt(0) + 1);
-          prefix = `stu${normalizedYear}${currentSeries}`;
-          nextSequence = getHighestSequenceForPrefix(store, prefix) + 1;
-          continue;
-        }
-
-        const padded = String(nextSequence).padStart(4, '0');
-        studentCode = `${prefix}${padded}`;
-        email = `${studentCode}@${normalizedDomain}`;
-
-        const emailExists = allLists.some((list) =>
-          list.some((item) => normalizeEmail(item.email) === email)
-        );
-        const idExists = store.accounts.students.some(
-          (item) => String(item.studentId || '').trim().toLowerCase() === studentCode
-        );
-
-        if (!emailExists && !idExists) {
-          break;
-        }
-        nextSequence += 1;
-      }
-
-      const initialPassword = studentCode;
       const passwordHash = await hashPasswordFn(initialPassword);
       const record = createStudentRecord({
         name,
@@ -309,7 +347,6 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
         mustChangePassword: true,
       });
 
-      counterMap[prefix] = nextSequence;
       store.counters = {
         ...(store.counters || {}),
         students: counterMap,
@@ -362,6 +399,7 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
     findById,
     createAccount,
     createStudentWithGeneratedId,
+    previewNextStudentCredentials,
     updateAccount,
   };
 }
