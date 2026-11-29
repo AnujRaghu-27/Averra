@@ -605,7 +605,7 @@ test('Admin Dashboard Overview API, dynamic stat updates, and section navigation
   assert.match(adminDashSource, /ADMIN_SECTIONS/);
 
   assert.match(teachersRouteSource, /activeSectionKey="teachers"/);
-  assert.match(studentsRouteSource, /sectionKey="students"/);
+  assert.match(studentsRouteSource, /activeSectionKey="students"/);
   assert.match(importRouteSource, /sectionKey="import-students"/);
   assert.match(settingsRouteSource, /sectionKey="settings"/);
 });
@@ -704,4 +704,108 @@ test('Admin Teacher Management mobile client and UI screens integrate create, se
   assert.match(teacherDetailsSource, /resetAdminTeacherPassword\(/);
   assert.match(teacherDetailsSource, /Alert\.alert\(/);
   assert.match(teacherDetailsSource, /Password Reset Complete/);
+});
+
+test('Admin Student Management mobile client and UI screens integrate auto-ID create, pagination, search/filter, details, status toggle, and auto password reset', async () => {
+  const { baseUrl, cleanup } = await createIsolatedTestServer();
+  const mobileAuth = createAuthService({ baseUrl });
+
+  try {
+    const adminLogin = await mobileAuth.loginInstitution({
+      identifier: 'ADM-001',
+      password: 'AdminPassword#2026',
+    });
+
+    // 1. Mobile client creates Student with ONLY Full Name -> auto ID + matching @averra.edu email + initialPassword
+    const created = await mobileAuth.createAdminStudent(adminLogin.token, {
+      name: 'Siddharth Joshi',
+    });
+    assert.match(created.student.studentId, /^stu\d{2}a0001$/);
+    assert.equal(created.student.email, `${created.student.studentId}@averra.edu`);
+    assert.equal(created.initialPassword, created.student.studentId);
+    assert.equal(created.student.status, ACCOUNT_STATUS.ACTIVE);
+
+    // 2. Paginated list, read-only nextPreview, & search/filter
+    const listAll = await mobileAuth.fetchAdminStudents(adminLogin.token, {
+      page: 1,
+      limit: 10,
+    });
+    assert.equal(listAll.summary.total, 3);
+    assert.equal(listAll.summary.active, 2);
+    assert.equal(listAll.summary.inactive, 1);
+    assert.match(listAll.nextPreview.studentId, /^stu\d{2}a0002$/);
+    assert.equal(listAll.nextPreview.email, `${listAll.nextPreview.studentId}@averra.edu`);
+    assert.equal(listAll.nextPreview.initialPassword, listAll.nextPreview.studentId);
+
+    const filtered = await mobileAuth.fetchAdminStudents(adminLogin.token, {
+      search: 'siddharth',
+      status: 'active',
+    });
+    assert.equal(filtered.students.length, 1);
+    assert.equal(filtered.students[0].studentId, created.student.studentId);
+
+    // 3. Details, deactivate -> blocked Student login, activate -> auto password reset -> Student login works
+    const details = await mobileAuth.fetchAdminStudentDetails(
+      adminLogin.token,
+      created.student.id
+    );
+    assert.equal(details.student.studentId, created.student.studentId);
+
+    const deactivated = await mobileAuth.deactivateAdminStudent(
+      adminLogin.token,
+      created.student.id
+    );
+    assert.equal(deactivated.student.status, ACCOUNT_STATUS.INACTIVE);
+
+    await assert.rejects(
+      () =>
+        mobileAuth.loginStudent({
+          identifier: created.student.studentId,
+          password: created.initialPassword,
+        }),
+      (err) => err instanceof ApiError && err.status === 403 && err.code === 'ACCOUNT_INACTIVE'
+    );
+
+    await mobileAuth.activateAdminStudent(adminLogin.token, created.student.id);
+    const resetRes = await mobileAuth.resetAdminStudentPassword(
+      adminLogin.token,
+      created.student.id
+    );
+    assert.equal(resetRes.initialPassword, created.student.studentId);
+
+    const relogin = await mobileAuth.loginStudent({
+      identifier: created.student.email,
+      password: resetRes.initialPassword,
+    });
+    assert.equal(relogin.user.studentId, created.student.studentId);
+    assert.equal(relogin.requiresPasswordChange, false);
+  } finally {
+    await cleanup();
+  }
+
+  // 4. Verify Student Management UI (read-only Student ID/Email/Password fields) & Student Details UI wiring
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const [studentsSource, studentDetailsSource] = await Promise.all([
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/students.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/student-details.js'), 'utf8'),
+  ]);
+
+  assert.match(studentsSource, /useAdminPortalGuard\(/);
+  assert.match(studentsSource, /fetchAdminStudents\(/);
+  assert.match(studentsSource, /createAdminStudent\(/);
+  assert.match(studentsSource, /nextPreview/);
+  assert.match(studentsSource, /editable=\{false\}/);
+  assert.match(studentsSource, /Institutional Email \(Read-Only\)/);
+  assert.match(studentsSource, /FlatList/);
+  assert.match(studentsSource, /Create Student/);
+  assert.match(studentsSource, /Student Account Created/);
+  assert.match(studentsSource, /\/admin-portal\/student-details/);
+
+  assert.match(studentDetailsSource, /useAdminPortalGuard\(/);
+  assert.match(studentDetailsSource, /fetchAdminStudentDetails\(/);
+  assert.match(studentDetailsSource, /activateAdminStudent\(/);
+  assert.match(studentDetailsSource, /deactivateAdminStudent\(/);
+  assert.match(studentDetailsSource, /resetAdminStudentPassword\(/);
+  assert.match(studentDetailsSource, /Alert\.alert\(/);
+  assert.match(studentDetailsSource, /Password Reset Complete/);
 });
