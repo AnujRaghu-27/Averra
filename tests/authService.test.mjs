@@ -27,6 +27,7 @@ const { createTeacherRouter } = require('../backend/src/routes/teacherRoutes');
 const { ensureInitialAdmin } = require('../backend/src/services/adminBootstrapService');
 const { createAdminService } = require('../backend/src/services/adminService');
 const { createAuthService: createBackendAuthService } = require('../backend/src/services/authService');
+const { createStudentImportService } = require('../backend/src/services/studentImportService');
 const { hashPassword } = require('../backend/src/services/passwordService');
 const { createAccountStore } = require('../backend/src/storage/accountStore');
 const { createTokenRevocationStore } = require('../backend/src/storage/tokenRevocationStore');
@@ -110,6 +111,7 @@ async function createIsolatedTestServer() {
 
   const backendAuthService = createBackendAuthService({ store, revocationStore });
   const backendAdminService = createAdminService({ store });
+  const backendImportService = createStudentImportService({ store });
   const authMiddleware = createAuthMiddleware({ store, revocationStore });
   const authRouter = createAuthRouter({
     service: backendAuthService,
@@ -117,6 +119,7 @@ async function createIsolatedTestServer() {
   });
   const adminRouter = createAdminRouter({
     service: backendAdminService,
+    importService: backendImportService,
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
   });
@@ -606,7 +609,7 @@ test('Admin Dashboard Overview API, dynamic stat updates, and section navigation
 
   assert.match(teachersRouteSource, /activeSectionKey="teachers"/);
   assert.match(studentsRouteSource, /activeSectionKey="students"/);
-  assert.match(importRouteSource, /sectionKey="import-students"/);
+  assert.match(importRouteSource, /activeSectionKey="import-students"/);
   assert.match(settingsRouteSource, /sectionKey="settings"/);
 });
 
@@ -808,4 +811,90 @@ test('Admin Student Management mobile client and UI screens integrate auto-ID cr
   assert.match(studentDetailsSource, /resetAdminStudentPassword\(/);
   assert.match(studentDetailsSource, /Alert\.alert\(/);
   assert.match(studentDetailsSource, /Password Reset Complete/);
+});
+
+test('Bulk Student Import mobile client and UI screen execute extract, edit/revalidate, commit, report CSV download, and cleanup', async () => {
+  const { baseUrl, cleanup } = await createIsolatedTestServer();
+  const mobileAuth = createAuthService({ baseUrl });
+
+  try {
+    const adminLogin = await mobileAuth.loginInstitution({
+      identifier: 'ADM-001',
+      password: 'AdminPassword#2026',
+    });
+
+    // 1. Upload CSV via createAuthService.extractBulkStudentImport
+    const csvContent = 'Full Name\nAarav Nair\n \nAarav Nair\nDiya Verma\n';
+    const extracted = await mobileAuth.extractBulkStudentImport(adminLogin.token, {
+      name: 'class-list.csv',
+      mimeType: 'text/csv',
+      blob: new Blob([csvContent], { type: 'text/csv' }),
+    });
+    assert.equal(extracted.fileType, 'CSV');
+    assert.equal(extracted.summary.validCount, 2);
+    assert.equal(extracted.summary.invalidCount, 1);
+    assert.equal(extracted.summary.duplicateCount, 1);
+
+    // 2. Correct empty name and remove duplicate, then revalidate
+    const corrected = extracted.records.map((rec) => {
+      if (rec.rowNumber === 3) {
+        return { ...rec, name: 'Karan Mehta', selected: true };
+      }
+      if (rec.rowNumber === 4) {
+        return { ...rec, removed: true, selected: false };
+      }
+      return rec;
+    });
+    const revalidated = await mobileAuth.validateBulkStudentImport(adminLogin.token, {
+      records: corrected,
+    });
+    assert.equal(revalidated.summary.validCount, 3);
+    assert.equal(revalidated.summary.invalidCount, 0);
+
+    // 3. Commit valid accounts and verify student login + CSV report download + cleanup
+    const committed = await mobileAuth.commitBulkStudentImport(adminLogin.token, {
+      records: revalidated.records,
+      idempotencyKey: 'mobile-e2e-batch-1',
+    });
+    assert.equal(committed.summary.importedCount, 3);
+    assert.equal(committed.successful.length, 3);
+
+    const createdStudent = committed.successful[0];
+    const stuLogin = await mobileAuth.loginStudent({
+      identifier: createdStudent.studentId,
+      password: createdStudent.initialPassword,
+    });
+    assert.equal(stuLogin.user.role, ROLES.STUDENT);
+
+    const report = await mobileAuth.downloadBulkImportReport(
+      adminLogin.token,
+      committed.reportId
+    );
+    assert.match(report.fileName, /\.csv$/);
+    assert.match(report.text, new RegExp(createdStudent.studentId));
+    assert.match(report.text, new RegExp(createdStudent.initialPassword));
+
+    await mobileAuth.clearBulkImportReport(adminLogin.token, committed.reportId);
+    await assert.rejects(
+      () => mobileAuth.downloadBulkImportReport(adminLogin.token, committed.reportId),
+      (err) => err instanceof ApiError && err.status === 404
+    );
+  } finally {
+    await cleanup();
+  }
+
+  // 4. Verify Bulk Student Import screen UI wiring and Admin route guard
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const importScreenSource = await fs.readFile(
+    path.join(projectRoot, 'src/app/admin-portal/import-students.js'),
+    'utf8'
+  );
+  assert.match(importScreenSource, /useAdminPortalGuard\(/);
+  assert.match(importScreenSource, /DocumentPicker\.getDocumentAsync\(/);
+  assert.match(importScreenSource, /extractBulkStudentImport\(/);
+  assert.match(importScreenSource, /validateBulkStudentImport\(/);
+  assert.match(importScreenSource, /commitBulkStudentImport\(/);
+  assert.match(importScreenSource, /downloadBulkImportReport\(/);
+  assert.match(importScreenSource, /clearBulkImportReport\(/);
+  assert.match(importScreenSource, /Sharing\.shareAsync\(/);
 });
