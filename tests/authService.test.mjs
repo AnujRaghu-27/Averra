@@ -22,6 +22,7 @@ const {
 } = require('../backend/src/models/accountModel');
 const { createAdminRouter } = require('../backend/src/routes/adminRoutes');
 const { createAuthRouter } = require('../backend/src/routes/authRoutes');
+const { createStudentRouter } = require('../backend/src/routes/studentRoutes');
 const { createTeacherRouter } = require('../backend/src/routes/teacherRoutes');
 const { ensureInitialAdmin } = require('../backend/src/services/adminBootstrapService');
 const { createAdminService } = require('../backend/src/services/adminService');
@@ -95,6 +96,18 @@ async function createIsolatedTestServer() {
     })
   );
 
+  await store.createAccount(
+    ROLES.STUDENT,
+    createStudentRecord({
+      name: 'Inactive Student',
+      studentId: 'STU-INACTIVE-099',
+      email: 'inactive.student@averra.edu',
+      passwordHash: await hashPassword('InactiveStudent#099', 10),
+      status: ACCOUNT_STATUS.INACTIVE,
+      mustChangePassword: true,
+    })
+  );
+
   const backendAuthService = createBackendAuthService({ store, revocationStore });
   const backendAdminService = createAdminService({ store });
   const authMiddleware = createAuthMiddleware({ store, revocationStore });
@@ -107,6 +120,11 @@ async function createIsolatedTestServer() {
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
   });
+  const studentRouter = createStudentRouter({
+    authGuard: authMiddleware.authenticate,
+    roleGuard: authMiddleware.authorizeRoles,
+    passwordGuard: authMiddleware.requirePasswordChanged,
+  });
   const teacherRouter = createTeacherRouter({
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
@@ -116,6 +134,7 @@ async function createIsolatedTestServer() {
   const app = createApp({
     customAuthRouter: authRouter,
     customAdminRouter: adminRouter,
+    customStudentRouter: studentRouter,
     customTeacherRouter: teacherRouter,
     configureRoutes: (expressApp) => {
       expressApp.get(
@@ -306,6 +325,141 @@ test('Shared Institution Login supports Admin and Teacher role-based auth while 
     await assert.rejects(
       () => mobileAuth.fetchTeacherDashboard(teacherByEmail.token),
       (err) => err instanceof ApiError && err.status === 401 && err.code === 'TOKEN_REVOKED'
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Stage 2 mobile Student authentication supports loginStudent, fetchStudentDashboard, mandatory password change, session restore, and isolation', async () => {
+  const { baseUrl, cleanup } = await createIsolatedTestServer();
+  const mobileAuth = createAuthService({ baseUrl });
+
+  try {
+    // 1. Admin creates a new auto-generated Student (stu26a0001@averra.edu / stu26a0001)
+    const adminLogin = await mobileAuth.loginInstitution({
+      identifier: 'ADM-001',
+      password: 'AdminPassword#2026',
+    });
+    const createStudentRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Diya Sharma', year: '26', series: 'a' }),
+    });
+    assert.equal(createStudentRes.status, 201);
+    const createdStudent = await createStudentRes.json();
+    assert.equal(createdStudent.account.studentId, 'stu26a0001');
+    assert.equal(createdStudent.account.email, 'stu26a0001@averra.edu');
+    assert.equal(createdStudent.initialPassword, 'stu26a0001');
+
+    // 2. First-time Student logs in via mobileAuth.loginStudent using ID and initial password
+    const firstLogin = await mobileAuth.loginStudent({
+      identifier: 'stu26a0001',
+      password: 'stu26a0001',
+    });
+    assert.equal(firstLogin.user.role, ROLES.STUDENT);
+    assert.equal(firstLogin.requiresPasswordChange, true);
+    assert.equal('passwordHash' in firstLogin.user, false);
+
+    // 3. Before password change, fetchStudentDashboard is blocked with PASSWORD_CHANGE_REQUIRED
+    await assert.rejects(
+      () => mobileAuth.fetchStudentDashboard(firstLogin.token),
+      (err) =>
+        err instanceof ApiError &&
+        err.status === 403 &&
+        err.code === 'PASSWORD_CHANGE_REQUIRED'
+    );
+
+    // Restoring session via fetchCurrentUser still works so mobile can redirect to /change-password
+    const firstRestore = await mobileAuth.fetchCurrentUser(firstLogin.token);
+    assert.equal(firstRestore.user.role, ROLES.STUDENT);
+    assert.equal(firstRestore.user.mustChangePassword, true);
+
+    // 4. Student completes mandatory password change -> old token revoked, new token accesses Student Dashboard
+    const changed = await mobileAuth.changePassword({
+      token: firstLogin.token,
+      currentPassword: 'stu26a0001',
+      newPassword: 'DiyaSecurePass#2026',
+    });
+    assert.equal(changed.user.mustChangePassword, false);
+
+    await assert.rejects(
+      () => mobileAuth.fetchCurrentUser(firstLogin.token),
+      (err) => err instanceof ApiError && err.status === 401 && err.code === 'TOKEN_REVOKED'
+    );
+
+    const studentDash = await mobileAuth.fetchStudentDashboard(changed.token);
+    assert.equal(studentDash.student.studentId, 'stu26a0001');
+
+    // 5. Subsequent login via institutional email works directly with requiresPasswordChange=false
+    const emailLogin = await mobileAuth.loginStudent({
+      identifier: 'stu26a0001@averra.edu',
+      password: 'DiyaSecurePass#2026',
+    });
+    assert.equal(emailLogin.requiresPasswordChange, false);
+
+    // 6. Session restore + error cases (incorrect password, non-existent, inactive, expired/invalid token)
+    const restoredAfterReopen = await mobileAuth.fetchCurrentUser(emailLogin.token);
+    assert.equal(restoredAfterReopen.user.studentId, 'stu26a0001');
+    assert.equal(restoredAfterReopen.user.mustChangePassword, false);
+
+    await assert.rejects(
+      () => mobileAuth.loginStudent({ identifier: 'stu26a0001', password: 'WrongPassword' }),
+      (err) => err instanceof ApiError && err.status === 401
+    );
+
+    await assert.rejects(
+      () => mobileAuth.loginStudent({ identifier: 'stu26a9998', password: 'stu26a9998' }),
+      (err) => err instanceof ApiError && err.status === 401
+    );
+
+    await assert.rejects(
+      () => mobileAuth.loginStudent({ identifier: 'STU-INACTIVE-099', password: 'InactiveStudent#099' }),
+      (err) => err instanceof ApiError && err.status === 403 && err.code === 'ACCOUNT_INACTIVE'
+    );
+
+    await assert.rejects(
+      () => mobileAuth.fetchStudentDashboard('invalid.jwt.token'),
+      (err) => err instanceof ApiError && err.status === 401 && err.code === 'INVALID_TOKEN'
+    );
+
+    // 7. Cross-role isolation: Admin/Teacher cannot use loginStudent or fetchStudentDashboard; Student cannot access Admin/Teacher APIs
+    await assert.rejects(
+      () => mobileAuth.loginStudent({ identifier: 'ADM-001', password: 'AdminPassword#2026' }),
+      (err) => err instanceof ApiError && err.status === 401
+    );
+    await assert.rejects(
+      () => mobileAuth.fetchStudentDashboard(adminLogin.token),
+      (err) => err instanceof ApiError && err.status === 403 && err.code === 'FORBIDDEN'
+    );
+    await assert.rejects(
+      () => mobileAuth.fetchAdminDashboard(emailLogin.token),
+      (err) => err instanceof ApiError && err.status === 403 && err.code === 'FORBIDDEN'
+    );
+    await assert.rejects(
+      () => mobileAuth.fetchTeacherDashboard(emailLogin.token),
+      (err) => err instanceof ApiError && err.status === 403 && err.code === 'FORBIDDEN'
+    );
+
+    // 8. Logout revokes Student token and blocks subsequent dashboard access
+    await mobileAuth.logout(emailLogin.token);
+    await assert.rejects(
+      () => mobileAuth.fetchStudentDashboard(emailLogin.token),
+      (err) => err instanceof ApiError && err.status === 401 && err.code === 'TOKEN_REVOKED'
+    );
+
+    // 9. Network failure returns NETWORK_ERROR cleanly
+    const offlineAuth = createAuthService({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 800 });
+    await assert.rejects(
+      () => offlineAuth.loginStudent({ identifier: 'stu26a0001', password: 'DiyaSecurePass#2026' }),
+      (err) => err instanceof ApiError && err.isNetworkError === true && err.code === 'NETWORK_ERROR'
+    );
+    await assert.rejects(
+      () => offlineAuth.fetchStudentDashboard(emailLogin.token),
+      (err) => err instanceof ApiError && err.isNetworkError === true && err.code === 'NETWORK_ERROR'
     );
   } finally {
     await cleanup();
