@@ -39,8 +39,18 @@ yarn-error.*
 example
 
 # generated native folders
+/mobile/ios
+/mobile/android
 /ios
 /android
+
+# mobile
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/expo-env.d.ts
+mobile/.env*.local
 
 # backend
 backend/node_modules/
