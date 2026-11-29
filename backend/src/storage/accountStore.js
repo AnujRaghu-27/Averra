@@ -361,6 +361,61 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
     });
   }
 
+  async function updateAdminProfile(accountId, { name, email }) {
+    return fileManager.withWriteLock(async () => {
+      const store = await fileManager.readRaw();
+      const index = store.accounts.admins.findIndex((item) => item.id === accountId);
+      if (index === -1) {
+        return null;
+      }
+
+      const targetEmail = normalizeEmail(email);
+      const allLists = [
+        store.accounts.admins,
+        store.accounts.teachers,
+        store.accounts.students,
+      ];
+      const duplicateEmail = allLists.some((list) =>
+        list.some(
+          (item) => item.id !== accountId && normalizeEmail(item.email) === targetEmail
+        )
+      );
+      if (duplicateEmail) {
+        const err = new Error('An account with this institutional email already exists.');
+        err.code = 'DUPLICATE_EMAIL';
+        throw err;
+      }
+
+      const existing = structuredClone(store.accounts.admins[index]);
+      existing.name = String(name).trim();
+      existing.email = targetEmail;
+      existing.updatedAt = new Date().toISOString();
+
+      store.accounts.admins[index] = existing;
+      await fileManager.writeAtomically(store);
+      return structuredClone(existing);
+    });
+  }
+
+  async function removeDemoAccounts() {
+    return fileManager.withWriteLock(async () => {
+      const store = await fileManager.readRaw();
+      const beforeTeachers = store.accounts.teachers.length;
+      const beforeStudents = store.accounts.students.length;
+
+      store.accounts.teachers = store.accounts.teachers.filter((t) => !t.isDemo);
+      store.accounts.students = store.accounts.students.filter((s) => !s.isDemo);
+
+      const removedTeachers = beforeTeachers - store.accounts.teachers.length;
+      const removedStudents = beforeStudents - store.accounts.students.length;
+      if (removedTeachers > 0 || removedStudents > 0) {
+        await fileManager.writeAtomically(store);
+      }
+
+      return { removedTeachers, removedStudents };
+    });
+  }
+
   async function updateAccount(id, updater) {
     return fileManager.withWriteLock(async () => {
       const store = await fileManager.readRaw();
@@ -400,6 +455,8 @@ function createAccountStore(storageFilePath = env.storageFilePath) {
     createAccount,
     createStudentWithGeneratedId,
     previewNextStudentCredentials,
+    updateAdminProfile,
+    removeDemoAccounts,
     updateAccount,
   };
 }

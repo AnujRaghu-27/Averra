@@ -41,6 +41,7 @@ function createTeacherRecord({
   passwordHash,
   status = ACCOUNT_STATUS.ACTIVE,
   mustChangePassword = true,
+  isDemo = false,
 }) {
   const now = new Date().toISOString();
   return {
@@ -52,6 +53,7 @@ function createTeacherRecord({
     passwordHash,
     status,
     mustChangePassword: Boolean(mustChangePassword),
+    ...(isDemo ? { isDemo: true } : {}),
     passwordChangedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -66,6 +68,7 @@ function createStudentRecord({
   passwordHash,
   status = ACCOUNT_STATUS.ACTIVE,
   mustChangePassword = true,
+  isDemo = false,
 }) {
   const now = new Date().toISOString();
   return {
@@ -77,6 +80,7 @@ function createStudentRecord({
     passwordHash,
     status,
     mustChangePassword: Boolean(mustChangePassword),
+    ...(isDemo ? { isDemo: true } : {}),
     passwordChangedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -98,6 +102,7 @@ function sanitizeAccount(account) {
     name: account.name,
     email: account.email,
     status: account.status,
+    ...(account.isDemo ? { isDemo: true } : {}),
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
     lastLoginAt: account.lastLoginAt || null,
