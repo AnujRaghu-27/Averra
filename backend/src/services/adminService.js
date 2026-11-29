@@ -14,12 +14,44 @@ const STUDENT_SERIES_PATTERN = /^[a-z]$/i;
 function createAdminService({ store = accountStore } = {}) {
   async function getDashboardSummary(adminUser) {
     const accounts = await store.getAllAccounts();
+    const managedAccounts = [...accounts.teachers, ...accounts.students];
+    const activeAccounts = managedAccounts.filter(
+      (account) => account.status === ACCOUNT_STATUS.ACTIVE
+    ).length;
+    const inactiveAccounts = managedAccounts.filter(
+      (account) => account.status === ACCOUNT_STATUS.INACTIVE
+    ).length;
+
+    const recentAccounts = managedAccounts
+      .map((account) => {
+        const sanitized = sanitizeAccount(account);
+        return {
+          ...sanitized,
+          institutionalId: sanitized.teacherId || sanitized.studentId || null,
+        };
+      })
+      .sort((a, b) => {
+        const aTime = Date.parse(a.createdAt || '') || 0;
+        const bTime = Date.parse(b.createdAt || '') || 0;
+        return bTime - aTime;
+      })
+      .slice(0, 5);
+
     return {
       admin: adminUser,
       summary: {
         admins: accounts.admins.length,
         teachers: accounts.teachers.length,
         students: accounts.students.length,
+        active: activeAccounts,
+        inactive: inactiveAccounts,
+      },
+      overview: {
+        totalTeachers: accounts.teachers.length,
+        totalStudents: accounts.students.length,
+        activeAccounts,
+        inactiveAccounts,
+        recentAccounts,
       },
     };
   }
