@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Redirect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import {
   ActivityIndicator,
@@ -101,9 +101,11 @@ export default function AdminDashboardScreen() {
     [hasValidAdminSession, verifyAdminAccess]
   );
 
-  useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+  useFocusEffect(
+    useCallback(() => {
+      loadDashboard();
+    }, [loadDashboard])
+  );
 
   if (isRestoring || (hasValidAdminSession && isVerifying)) {
     return (
