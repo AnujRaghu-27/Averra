@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Redirect, useRouter } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -11,8 +13,34 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AverraLogo from '../../components/AverraLogo';
+import { ADMIN_SECTIONS } from '../../constants/adminNavigation';
 import { COLORS, RADII, SPACING } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
+
+function formatCreatedDate(isoValue) {
+  if (!isoValue) {
+    return 'Date unavailable';
+  }
+  const parsed = new Date(isoValue);
+  if (Number.isNaN(parsed.getTime())) {
+    return 'Date unavailable';
+  }
+  return parsed.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function formatRoleLabel(role) {
+  if (role === 'teacher') {
+    return 'Teacher';
+  }
+  if (role === 'student') {
+    return 'Student';
+  }
+  return role || 'Account';
+}
 
 export default function AdminDashboardScreen() {
   const router = useRouter();
@@ -29,49 +57,53 @@ export default function AdminDashboardScreen() {
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;
 
   const [isVerifying, setIsVerifying] = useState(true);
-  const [summary, setSummary] = useState(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [dashboardData, setDashboardData] = useState(null);
   const [verificationError, setVerificationError] = useState('');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const hasValidAdminSession =
     Boolean(adminSession?.token) && adminSession?.user?.role === 'admin';
 
-  useEffect(() => {
-    let isMounted = true;
-
-    async function checkAdminAccess() {
+  const loadDashboard = useCallback(
+    async ({ refreshing = false } = {}) => {
       if (!hasValidAdminSession) {
-        if (isMounted) {
-          setIsVerifying(false);
-        }
+        setIsVerifying(false);
+        setIsRefreshing(false);
         return;
+      }
+
+      if (refreshing) {
+        setIsRefreshing(true);
+      } else {
+        setIsVerifying(true);
       }
 
       try {
         setVerificationError('');
         const data = await verifyAdminAccess();
-        if (isMounted && data?.summary) {
-          setSummary(data.summary);
-        }
+        setDashboardData(data || null);
       } catch (error) {
-        if (isMounted && error?.isNetworkError) {
+        if (error?.isNetworkError) {
           setVerificationError(
             error.message || 'Unable to verify Admin session with server.'
           );
+        } else if (error?.status !== 401 && error?.status !== 403) {
+          setVerificationError(
+            error?.message || 'Unable to load Admin Dashboard.'
+          );
         }
       } finally {
-        if (isMounted) {
-          setIsVerifying(false);
-        }
+        setIsVerifying(false);
+        setIsRefreshing(false);
       }
-    }
+    },
+    [hasValidAdminSession, verifyAdminAccess]
+  );
 
-    checkAdminAccess();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [hasValidAdminSession, verifyAdminAccess]);
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
 
   if (isRestoring || (hasValidAdminSession && isVerifying)) {
     return (
@@ -82,26 +114,58 @@ export default function AdminDashboardScreen() {
   }
 
   if (session?.user?.role === 'teacher') {
-    return (
-      <Redirect
-        href={session.requiresPasswordChange ? '/change-password' : '/teacher-dashboard'}
-      />
-    );
+    return <Redirect href="/teacher-dashboard" />;
   }
 
   if (studentSession?.user?.role === 'student') {
-    return (
-      <Redirect
-        href={
-          studentSession.requiresPasswordChange ? '/change-password' : '/student-dashboard'
-        }
-      />
-    );
+    return <Redirect href="/student-dashboard" />;
   }
 
   if (!adminSession || adminSession.user?.role !== 'admin') {
     return <Redirect href="/" />;
   }
+
+  const adminUser = dashboardData?.admin || adminSession.user;
+  const summary = dashboardData?.summary || null;
+  const overview = dashboardData?.overview || null;
+  const recentAccounts = Array.isArray(overview?.recentAccounts)
+    ? overview.recentAccounts
+    : [];
+
+  const statCards = [
+    {
+      key: 'teachers',
+      label: 'Total Teachers',
+      value: overview?.totalTeachers ?? summary?.teachers ?? 0,
+      symbol: 'person.2.fill',
+      fallback: 'T',
+    },
+    {
+      key: 'students',
+      label: 'Total Students',
+      value: overview?.totalStudents ?? summary?.students ?? 0,
+      symbol: 'graduationcap.fill',
+      fallback: 'S',
+    },
+    {
+      key: 'active',
+      label: 'Active Accounts',
+      value: overview?.activeAccounts ?? summary?.active ?? 0,
+      symbol: 'checkmark.circle.fill',
+      fallback: '✓',
+    },
+    {
+      key: 'inactive',
+      label: 'Inactive Accounts',
+      value: overview?.inactiveAccounts ?? summary?.inactive ?? 0,
+      symbol: 'pause.circle.fill',
+      fallback: '•',
+    },
+  ];
+
+  const managementSections = ADMIN_SECTIONS.filter(
+    (item) => item.key !== 'overview'
+  );
 
   const handleLogout = async () => {
     if (isLoggingOut) {
@@ -121,12 +185,20 @@ export default function AdminDashboardScreen() {
       <View style={styles.ambientTopRight} pointerEvents="none" />
       <View style={styles.ambientBottomLeft} pointerEvents="none" />
 
-      <View
-        style={[
-          styles.container,
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
           { paddingHorizontal: horizontalPadding },
-          isCompact && styles.containerCompact,
+          isCompact && styles.scrollContentCompact,
         ]}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={() => loadDashboard({ refreshing: true })}
+            tintColor={COLORS.primary}
+          />
+        }
       >
         <View style={styles.topRow}>
           <AverraLogo compact={isCompact} />
@@ -151,63 +223,224 @@ export default function AdminDashboardScreen() {
           </Pressable>
         </View>
 
-        <View style={styles.mainContent}>
-          <View style={styles.titleBlock}>
-            <View style={styles.statusPill}>
-              <View style={styles.statusDot} />
-              <Text style={styles.statusPillText}>Administrator • Verified Session</Text>
-            </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.navStrip}
+        >
+          {ADMIN_SECTIONS.map((item) => {
+            const isOverview = item.key === 'overview';
+            return (
+              <Pressable
+                key={item.key}
+                onPress={() => {
+                  if (!isOverview) {
+                    router.push(item.route);
+                  }
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: isOverview }}
+                style={[styles.navPill, isOverview && styles.navPillActive]}
+              >
+                <Text
+                  style={[
+                    styles.navPillText,
+                    isOverview && styles.navPillTextActive,
+                  ]}
+                >
+                  {item.shortLabel}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
-            <Text style={[styles.heading, isCompact && styles.headingCompact]}>
-              Admin Dashboard
+        <View style={styles.titleBlock}>
+          <View style={styles.statusPill}>
+            <View style={styles.statusDot} />
+            <Text style={styles.statusPillText}>Administrator • Verified Session</Text>
+          </View>
+
+          <Text style={[styles.heading, isCompact && styles.headingCompact]}>
+            Admin Dashboard
+          </Text>
+          <Text style={styles.headingSubtext}>
+            Monitor institutional accounts and navigate management modules.
+          </Text>
+        </View>
+
+        {verificationError ? (
+          <View style={styles.errorBanner} accessibilityLiveRegion="polite">
+            <Text style={styles.errorText}>{verificationError}</Text>
+            <Pressable
+              onPress={() => loadDashboard()}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading Admin Dashboard"
+              style={({ pressed }) => [
+                styles.retryButton,
+                pressed && styles.retryButtonPressed,
+              ]}
+            >
+              <Text style={styles.retryButtonText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        <View style={styles.profileCard}>
+          <Text style={styles.adminName}>{adminUser.name}</Text>
+
+          <View style={styles.divider} />
+
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>Admin ID</Text>
+            <Text style={styles.detailValue}>{adminUser.adminId}</Text>
+          </View>
+
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>Institutional Email</Text>
+            <Text style={styles.detailValue} numberOfLines={1}>
+              {adminUser.email}
             </Text>
           </View>
 
-          {verificationError ? (
-            <View style={styles.errorBanner}>
-              <Text style={styles.errorText}>{verificationError}</Text>
-            </View>
-          ) : null}
-
-          <View style={styles.profileCard}>
-            <Text style={styles.adminName}>{adminSession.user.name}</Text>
-
-            <View style={styles.divider} />
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Admin ID</Text>
-              <Text style={styles.detailValue}>{adminSession.user.adminId}</Text>
-            </View>
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Institutional Email</Text>
-              <Text style={styles.detailValue}>{adminSession.user.email}</Text>
-            </View>
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLabel}>Account Status</Text>
-              <View style={styles.activeBadge}>
-                <Text style={styles.activeBadgeText}>Active</Text>
-              </View>
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>Account Status</Text>
+            <View style={styles.activeBadge}>
+              <Text style={styles.activeBadgeText}>
+                {adminUser.status === 'active' ? 'Active' : adminUser.status}
+              </Text>
             </View>
           </View>
+        </View>
 
-          {summary ? (
-            <View style={styles.summaryRow}>
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryValue}>{summary.teachers}</Text>
-                <Text style={styles.summaryLabel}>Teachers</Text>
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Overview</Text>
+            <Text style={styles.sectionMeta}>Live accounts</Text>
+          </View>
+
+          <View style={styles.statsGrid}>
+            {statCards.map((card) => (
+              <View key={card.key} style={styles.statCard}>
+                <View style={styles.statIconBadge}>
+                  <SymbolView
+                    name={card.symbol}
+                    size={16}
+                    tintColor={COLORS.primary}
+                    fallback={
+                      <Text style={styles.statIconFallback}>{card.fallback}</Text>
+                    }
+                  />
+                </View>
+                <Text style={styles.statValue}>{card.value}</Text>
+                <Text style={styles.statLabel}>{card.label}</Text>
               </View>
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryValue}>{summary.students}</Text>
-                <Text style={styles.summaryLabel}>Students</Text>
-              </View>
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryValue}>{summary.admins}</Text>
-                <Text style={styles.summaryLabel}>Admins</Text>
-              </View>
+            ))}
+          </View>
+        </View>
+
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Recently Created Accounts</Text>
+            <Text style={styles.sectionMeta}>{recentAccounts.length} shown</Text>
+          </View>
+
+          {recentAccounts.length > 0 ? (
+            <View style={styles.listStack}>
+              {recentAccounts.map((account) => {
+                const isInactive = account.status !== 'active';
+                return (
+                  <View key={account.id} style={styles.recentCard}>
+                    <View style={styles.recentTopRow}>
+                      <View style={styles.recentIdentity}>
+                        <Text style={styles.recentName} numberOfLines={1}>
+                          {account.name}
+                        </Text>
+                        <Text style={styles.recentSubtext} numberOfLines={1}>
+                          {account.institutionalId ||
+                            account.teacherId ||
+                            account.studentId ||
+                            '—'}{' '}
+                          • {formatRoleLabel(account.role)}
+                        </Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.accountStatusBadge,
+                          isInactive && styles.accountStatusInactiveBadge,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.accountStatusText,
+                            isInactive && styles.accountStatusInactiveText,
+                          ]}
+                        >
+                          {account.status === 'active' ? 'Active' : 'Inactive'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.recentDate}>
+                      Created {formatCreatedDate(account.createdAt)}
+                    </Text>
+                  </View>
+                );
+              })}
             </View>
-          ) : null}
+          ) : (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyTitle}>No accounts created yet</Text>
+              <Text style={styles.emptySubtitle}>
+                Newly created Teacher and Student accounts will appear here.
+              </Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Management Sections</Text>
+            <Text style={styles.sectionMeta}>Quick navigation</Text>
+          </View>
+
+          <View style={styles.listStack}>
+            {managementSections.map((section) => (
+              <Pressable
+                key={section.key}
+                onPress={() => router.push(section.route)}
+                accessibilityRole="button"
+                accessibilityLabel={section.title}
+                style={({ pressed }) => [
+                  styles.navCard,
+                  pressed && styles.navCardPressed,
+                ]}
+              >
+                <View style={styles.navCardIcon}>
+                  <SymbolView
+                    name={section.symbol}
+                    size={18}
+                    tintColor={COLORS.primary}
+                    fallback={
+                      <Text style={styles.navCardFallback}>
+                        {section.fallbackIcon}
+                      </Text>
+                    }
+                  />
+                </View>
+
+                <View style={styles.navCardBody}>
+                  <Text style={styles.navCardTitle}>{section.title}</Text>
+                  <Text style={styles.navCardSubtitle} numberOfLines={1}>
+                    {section.subtitle}
+                  </Text>
+                </View>
+
+                <Text style={styles.navCardChevron}>›</Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
 
         <Pressable
@@ -230,7 +463,7 @@ export default function AdminDashboardScreen() {
             <Text style={styles.logoutButtonText}>Log Out</Text>
           )}
         </Pressable>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -266,23 +499,23 @@ const styles = StyleSheet.create({
     backgroundColor: '#E0E7FF',
     opacity: 0.35,
   },
-  container: {
-    flex: 1,
+  scrollContent: {
+    flexGrow: 1,
     width: '100%',
     maxWidth: 440,
     alignSelf: 'center',
-    justifyContent: 'space-between',
     paddingTop: SPACING.md,
-    paddingBottom: SPACING.lg,
+    paddingBottom: SPACING.xl,
   },
-  containerCompact: {
+  scrollContentCompact: {
     paddingTop: SPACING.sm + 4,
-    paddingBottom: SPACING.md,
+    paddingBottom: SPACING.lg,
   },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: SPACING.md,
   },
   headerLogoutButton: {
     flexDirection: 'row',
@@ -305,41 +538,61 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderStrong,
   },
   logoutFallbackIcon: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.primary,
   },
   headerLogoutText: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
     color: COLORS.primary,
   },
-  mainContent: {
-    flex: 1,
-    justifyContent: 'center',
-    paddingBottom: SPACING.lg,
+  navStrip: {
+    gap: SPACING.sm,
+    paddingBottom: SPACING.md,
+  },
+  navPill: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    paddingVertical: SPACING.sm - 1,
+    paddingHorizontal: SPACING.md,
+  },
+  navPillActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  navPillText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+  },
+  navPillTextActive: {
+    color: COLORS.textOnPrimary,
   },
   titleBlock: {
+    marginTop: SPACING.xs,
     marginBottom: SPACING.lg,
   },
   statusPill: {
-    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
     backgroundColor: COLORS.surfaceMuted,
     borderWidth: 1,
     borderColor: COLORS.accentSoft,
     borderRadius: RADII.pill,
-    paddingVertical: 6,
+    paddingVertical: 5,
     paddingHorizontal: 12,
-    marginBottom: SPACING.md,
+    marginBottom: SPACING.sm + 2,
   },
   statusDot: {
     width: 7,
     height: 7,
     borderRadius: RADII.pill,
-    backgroundColor: COLORS.primary,
-    marginRight: SPACING.sm,
+    backgroundColor: COLORS.accent,
   },
   statusPillText: {
     fontSize: 12,
@@ -350,10 +603,16 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: '800',
     color: COLORS.textPrimary,
-    letterSpacing: -0.7,
+    letterSpacing: -0.6,
   },
   headingCompact: {
     fontSize: 25,
+  },
+  headingSubtext: {
+    marginTop: SPACING.xs,
+    fontSize: 14,
+    lineHeight: 20,
+    color: COLORS.textSecondary,
   },
   errorBanner: {
     backgroundColor: '#FEF2F2',
@@ -363,10 +622,32 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm + 4,
     paddingHorizontal: SPACING.md,
     marginBottom: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
   },
   errorText: {
+    flex: 1,
     fontSize: 13,
+    fontWeight: '600',
     lineHeight: 19,
+    color: '#B91C1C',
+  },
+  retryButton: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: RADII.pill,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  retryButtonPressed: {
+    backgroundColor: '#FEE2E2',
+  },
+  retryButtonText: {
+    fontSize: 12,
+    fontWeight: '700',
     color: '#B91C1C',
   },
   profileCard: {
@@ -375,6 +656,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     borderRadius: RADII.xl,
     padding: SPACING.lg,
+    marginBottom: SPACING.lg,
     shadowColor: COLORS.shadow,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.05,
@@ -396,6 +678,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.sm,
     paddingVertical: SPACING.xs + 2,
   },
   detailLabel: {
@@ -404,6 +687,8 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   detailValue: {
+    flexShrink: 1,
+    textAlign: 'right',
     fontSize: 14,
     fontWeight: '700',
     color: COLORS.textPrimary,
@@ -419,30 +704,204 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.primary,
   },
-  summaryRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm + 4,
-    marginTop: SPACING.md,
+  sectionBlock: {
+    marginBottom: SPACING.lg,
   },
-  summaryCard: {
-    flex: 1,
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: SPACING.sm + 2,
+    paddingHorizontal: 2,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    letterSpacing: -0.2,
+  },
+  sectionMeta: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  statsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm + 2,
+  },
+  statCard: {
+    width: '48.2%',
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: RADII.lg,
-    paddingVertical: SPACING.md,
-    alignItems: 'center',
+    padding: SPACING.md,
+    shadowColor: COLORS.shadow,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    elevation: 1,
   },
-  summaryValue: {
-    fontSize: 20,
+  statIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: RADII.md - 2,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.sm + 2,
+  },
+  statIconFallback: {
+    fontSize: 14,
     fontWeight: '800',
     color: COLORS.primary,
   },
-  summaryLabel: {
-    fontSize: 12,
+  statValue: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: COLORS.primary,
+    letterSpacing: -0.6,
+  },
+  statLabel: {
+    marginTop: 2,
+    fontSize: 13,
     fontWeight: '600',
     color: COLORS.textSecondary,
+  },
+  listStack: {
+    gap: SPACING.sm + 2,
+  },
+  recentCard: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.lg,
+    padding: SPACING.md,
+    shadowColor: COLORS.shadow,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  recentTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  recentIdentity: {
+    flex: 1,
+  },
+  recentName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  recentSubtext: {
     marginTop: 2,
+    fontSize: 13,
+    fontWeight: '500',
+    color: COLORS.textSecondary,
+  },
+  accountStatusBadge: {
+    backgroundColor: COLORS.surfaceMuted,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: RADII.pill,
+  },
+  accountStatusInactiveBadge: {
+    backgroundColor: '#F1F5F9',
+  },
+  accountStatusText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  accountStatusInactiveText: {
+    color: COLORS.textSecondary,
+  },
+  recentDate: {
+    marginTop: SPACING.xs + 2,
+    fontSize: 12,
+    fontWeight: '500',
+    color: COLORS.textMuted,
+  },
+  emptyCard: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.lg,
+    padding: SPACING.lg,
+    alignItems: 'flex-start',
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  emptySubtitle: {
+    marginTop: 4,
+    fontSize: 13,
+    lineHeight: 19,
+    color: COLORS.textSecondary,
+  },
+  navCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.lg,
+    paddingVertical: SPACING.md - 2,
+    paddingHorizontal: SPACING.md,
+    gap: SPACING.md - 2,
+    shadowColor: COLORS.shadow,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  navCardPressed: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.accentSoft,
+  },
+  navCardIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: RADII.md,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navCardFallback: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.primary,
+  },
+  navCardBody: {
+    flex: 1,
+  },
+  navCardTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  navCardSubtitle: {
+    marginTop: 2,
+    fontSize: 12,
+    fontWeight: '500',
+    color: COLORS.textSecondary,
+  },
+  navCardChevron: {
+    fontSize: 22,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+    lineHeight: 24,
   },
   logoutButton: {
     width: '100%',
@@ -453,6 +912,7 @@ const styles = StyleSheet.create({
     borderRadius: RADII.lg,
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: SPACING.xs,
     shadowColor: COLORS.shadow,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.04,
