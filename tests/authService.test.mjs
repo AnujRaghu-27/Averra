@@ -526,3 +526,86 @@ test('Stage 3 & optional password change UI wire direct Dashboard entry and opti
   assert.match(changePasswordSource, /completePasswordChange\(/);
   assert.match(changePasswordSource, /router\.replace\(nextRoute\)/);
 });
+
+test('Admin Dashboard Overview API, dynamic stat updates, and section navigation screens work end-to-end', async () => {
+  const { baseUrl, cleanup } = await createIsolatedTestServer();
+  const mobileAuth = createAuthService({ baseUrl });
+
+  try {
+    const adminLogin = await mobileAuth.loginInstitution({
+      identifier: 'ADM-001',
+      password: 'AdminPassword#2026',
+    });
+    const initialDash = await mobileAuth.fetchAdminDashboard(adminLogin.token);
+    assert.equal(initialDash.overview.totalTeachers, 2);
+    assert.equal(initialDash.overview.totalStudents, 2);
+    assert.equal(initialDash.overview.activeAccounts, 2);
+    assert.equal(initialDash.overview.inactiveAccounts, 2);
+    assert.equal(initialDash.overview.recentAccounts.length, 4);
+
+    // Creating a new student updates overview counts dynamically
+    const createRes = await fetch(`${baseUrl}/api/admin/accounts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({ role: 'student', name: 'Priya Nair', year: '26', series: 'a' }),
+    });
+    assert.equal(createRes.status, 201);
+
+    const updatedDash = await mobileAuth.fetchAdminDashboard(adminLogin.token);
+    assert.equal(updatedDash.overview.totalStudents, 3);
+    assert.equal(updatedDash.overview.activeAccounts, 3);
+    assert.equal(updatedDash.overview.inactiveAccounts, 2);
+    assert.equal(updatedDash.overview.recentAccounts[0].name, 'Priya Nair');
+  } finally {
+    await cleanup();
+  }
+
+  // Verify Admin Dashboard UI, section routes, guards, and absence of fake stats
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const [
+    adminNavSource,
+    placeholderComponentSource,
+    adminDashSource,
+    teachersRouteSource,
+    studentsRouteSource,
+    importRouteSource,
+    settingsRouteSource,
+  ] = await Promise.all([
+    fs.readFile(path.join(projectRoot, 'src/constants/adminNavigation.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/components/AdminSectionPlaceholder.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/dashboard.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/teachers.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/students.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/import-students.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/admin-portal/settings.js'), 'utf8'),
+  ]);
+
+  assert.match(adminNavSource, /\/admin-portal\/dashboard/);
+  assert.match(adminNavSource, /\/admin-portal\/teachers/);
+  assert.match(adminNavSource, /\/admin-portal\/students/);
+  assert.match(adminNavSource, /\/admin-portal\/import-students/);
+  assert.match(adminNavSource, /\/admin-portal\/settings/);
+
+  assert.match(placeholderComponentSource, /verifyAdminAccess\(/);
+  assert.match(placeholderComponentSource, /<Redirect href="\/teacher-dashboard" \/>/);
+  assert.match(placeholderComponentSource, /<Redirect href="\/student-dashboard" \/>/);
+  assert.match(placeholderComponentSource, /<Redirect href="\/" \/>/);
+
+  assert.match(adminDashSource, /verifyAdminAccess\(/);
+  assert.match(adminDashSource, /signOutAdmin\(/);
+  assert.match(adminDashSource, /Total Teachers/);
+  assert.match(adminDashSource, /Total Students/);
+  assert.match(adminDashSource, /Active Accounts/);
+  assert.match(adminDashSource, /Inactive Accounts/);
+  assert.match(adminDashSource, /Recently Created Accounts/);
+  assert.match(adminDashSource, /No accounts created yet/);
+  assert.match(adminDashSource, /ADMIN_SECTIONS/);
+
+  assert.match(teachersRouteSource, /sectionKey="teachers"/);
+  assert.match(studentsRouteSource, /sectionKey="students"/);
+  assert.match(importRouteSource, /sectionKey="import-students"/);
+  assert.match(settingsRouteSource, /sectionKey="settings"/);
+});
