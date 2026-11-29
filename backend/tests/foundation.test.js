@@ -872,3 +872,285 @@ test('Admin dashboard API returns accurate overview metrics, handles empty state
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Admin Teacher Management endpoints cover CRUD, search/filter, duplicate/validation guards, status blocking, password reset, and persistence across restarts', async () => {
+  const tmpDir = await createTempDir();
+  const storageFilePath = path.join(tmpDir, 'accounts.json');
+  const revocationFilePath = path.join(tmpDir, 'revoked-tokens.json');
+
+  function startTestServer() {
+    const store = createAccountStore(storageFilePath);
+    const revocationStore = createTokenRevocationStore(revocationFilePath);
+    const authService = createAuthService({ store, revocationStore });
+    const adminService = createAdminService({ store });
+    const authMiddleware = createAuthMiddleware({ store, revocationStore });
+    const app = createApp({
+      customAuthRouter: createAuthRouter({
+        service: authService,
+        authGuard: authMiddleware.authenticate,
+      }),
+      customAdminRouter: createAdminRouter({
+        service: adminService,
+        authGuard: authMiddleware.authenticate,
+        roleGuard: authMiddleware.authorizeRoles,
+      }),
+      customTeacherRouter: createTeacherRouter({
+        authGuard: authMiddleware.authenticate,
+        roleGuard: authMiddleware.authorizeRoles,
+      }),
+    });
+    const server = app.listen(0);
+    return {
+      store,
+      baseUrl: `http://127.0.0.1:${server.address().port}`,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  }
+
+  const firstRun = startTestServer();
+  try {
+    await firstRun.store.init();
+    await ensureInitialAdmin({
+      store: firstRun.store,
+      adminConfig: {
+        name: 'Principal Admin',
+        adminId: 'ADM-001',
+        email: 'admin@averra.edu',
+        password: 'AdminSecretPassword#1',
+      },
+    });
+    await firstRun.store.createStudentWithGeneratedId({
+      name: 'Existing Student',
+      year: '26',
+      series: 'a',
+      hashPasswordFn: (pwd) => hashPassword(pwd, 10),
+    });
+
+    const adminLoginRes = await fetch(`${firstRun.baseUrl}/api/auth/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'ADM-001', password: 'AdminSecretPassword#1' }),
+    });
+    const adminLogin = await adminLoginRes.json();
+
+    // 1. Validation errors & duplicate Teacher ID / email checks
+    const invalidRes = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Bad Teacher',
+        teacherId: 'TCH-301',
+        email: 'not-an-email',
+        password: 'short',
+      }),
+    });
+    assert.equal(invalidRes.status, 400);
+
+    const createOneRes = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Dr. Kavita Mehta',
+        teacherId: 'TCH-301',
+        email: 'kavita@averra.edu',
+        password: 'InitTeacher#301',
+      }),
+    });
+    assert.equal(createOneRes.status, 201);
+    const createdOne = await createOneRes.json();
+    assert.equal(createdOne.teacher.role, ROLES.TEACHER);
+    assert.equal(createdOne.teacher.status, ACCOUNT_STATUS.ACTIVE);
+    assert.equal('passwordHash' in createdOne.teacher, false);
+
+    // Client-supplied role override cannot escalate privileges
+    const createTwoRes = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({
+        role: 'admin',
+        name: 'Prof. Arjun Rao',
+        teacherId: 'TCH-302',
+        email: 'arjun@averra.edu',
+        password: 'InitTeacher#302',
+      }),
+    });
+    assert.equal(createTwoRes.status, 201);
+    const createdTwo = await createTwoRes.json();
+    assert.equal(createdTwo.teacher.role, ROLES.TEACHER);
+
+    // Duplicate ID & duplicate email rejected with 409
+    const dupIdRes = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Dup ID',
+        teacherId: 'tch-301',
+        email: 'unique@averra.edu',
+        password: 'Password#123',
+      }),
+    });
+    assert.equal(dupIdRes.status, 409);
+
+    const dupEmailRes = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminLogin.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Dup Email',
+        teacherId: 'TCH-399',
+        email: 'KAVITA@averra.edu',
+        password: 'Password#123',
+      }),
+    });
+    assert.equal(dupEmailRes.status, 409);
+
+    // Verify no plaintext passwords saved in accounts.json
+    const rawDiskText = await fs.readFile(storageFilePath, 'utf8');
+    assert.equal(rawDiskText.includes('InitTeacher#301'), false);
+    assert.equal(rawDiskText.includes('InitTeacher#302'), false);
+
+    // 2. Teacher logs in while active, then Admin deactivates -> active token immediately blocked
+    const tLoginRes = await fetch(`${firstRun.baseUrl}/api/auth/teacher/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'TCH-301', password: 'InitTeacher#301' }),
+    });
+    assert.equal(tLoginRes.status, 200);
+    const tSession = await tLoginRes.json();
+
+    const activeDashRes = await fetch(`${firstRun.baseUrl}/api/teacher/dashboard`, {
+      headers: { Authorization: `Bearer ${tSession.token}` },
+    });
+    assert.equal(activeDashRes.status, 200);
+
+    // Non-admin (Teacher & Student & Unauth) blocked from Teacher Management endpoints
+    const unauthTeachers = await fetch(`${firstRun.baseUrl}/api/admin/teachers`);
+    assert.equal(unauthTeachers.status, 401);
+    const teacherAdminCall = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      headers: { Authorization: `Bearer ${tSession.token}` },
+    });
+    assert.equal(teacherAdminCall.status, 403);
+
+    const sLoginRes = await fetch(`${firstRun.baseUrl}/api/auth/student/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'stu26a0001', password: 'stu26a0001' }),
+    });
+    const sSession = await sLoginRes.json();
+    const studentAdminCall = await fetch(`${firstRun.baseUrl}/api/admin/teachers`, {
+      headers: { Authorization: `Bearer ${sSession.token}` },
+    });
+    assert.equal(studentAdminCall.status, 403);
+
+    // Deactivate TCH-301
+    const deactivateRes = await fetch(
+      `${firstRun.baseUrl}/api/admin/teachers/${createdOne.teacher.id}/deactivate`,
+      {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${adminLogin.token}` },
+      }
+    );
+    assert.equal(deactivateRes.status, 200);
+    assert.equal((await deactivateRes.json()).teacher.status, ACCOUNT_STATUS.INACTIVE);
+
+    // Existing active session token is immediately rejected + fresh login rejected
+    const blockedActiveRes = await fetch(`${firstRun.baseUrl}/api/teacher/dashboard`, {
+      headers: { Authorization: `Bearer ${tSession.token}` },
+    });
+    assert.equal(blockedActiveRes.status, 403);
+
+    const blockedReloginRes = await fetch(`${firstRun.baseUrl}/api/auth/teacher/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'TCH-301', password: 'InitTeacher#301' }),
+    });
+    assert.equal(blockedReloginRes.status, 403);
+
+    // 3. Search & filter (All, Active, Inactive, search by name/ID/email)
+    const searchByNameRes = await fetch(
+      `${firstRun.baseUrl}/api/admin/teachers?search=kavita`,
+      { headers: { Authorization: `Bearer ${adminLogin.token}` } }
+    );
+    const searchByName = await searchByNameRes.json();
+    assert.equal(searchByName.teachers.length, 1);
+    assert.equal(searchByName.teachers[0].teacherId, 'TCH-301');
+    assert.deepEqual(searchByName.summary, { total: 2, active: 1, inactive: 1 });
+
+    const activeOnlyRes = await fetch(
+      `${firstRun.baseUrl}/api/admin/teachers?status=active`,
+      { headers: { Authorization: `Bearer ${adminLogin.token}` } }
+    );
+    const activeOnly = await activeOnlyRes.json();
+    assert.equal(activeOnly.teachers.length, 1);
+    assert.equal(activeOnly.teachers[0].teacherId, 'TCH-302');
+
+    // 4. View details, reactivate, and reset password
+    const detailsRes = await fetch(
+      `${firstRun.baseUrl}/api/admin/teachers/${createdOne.teacher.id}`,
+      { headers: { Authorization: `Bearer ${adminLogin.token}` } }
+    );
+    assert.equal(detailsRes.status, 200);
+    const details = await detailsRes.json();
+    assert.equal(details.teacher.teacherId, 'TCH-301');
+
+    const activateRes = await fetch(
+      `${firstRun.baseUrl}/api/admin/teachers/${createdOne.teacher.id}/activate`,
+      {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${adminLogin.token}` },
+      }
+    );
+    assert.equal(activateRes.status, 200);
+    assert.equal((await activateRes.json()).teacher.status, ACCOUNT_STATUS.ACTIVE);
+
+    const resetRes = await fetch(
+      `${firstRun.baseUrl}/api/admin/teachers/${createdOne.teacher.id}/reset-password`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminLogin.token}`,
+        },
+        body: JSON.stringify({ newPassword: 'ResetTeacher#999' }),
+      }
+    );
+    assert.equal(resetRes.status, 200);
+  } finally {
+    await firstRun.close();
+  }
+
+  // 5. Simulate backend restart: persisted changes & new password survive restart, old fails
+  const secondRun = startTestServer();
+  try {
+    const oldPwdRes = await fetch(`${secondRun.baseUrl}/api/auth/teacher/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'TCH-301', password: 'InitTeacher#301' }),
+    });
+    assert.equal(oldPwdRes.status, 401);
+
+    const newPwdRes = await fetch(`${secondRun.baseUrl}/api/auth/teacher/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'kavita@averra.edu', password: 'ResetTeacher#999' }),
+    });
+    assert.equal(newPwdRes.status, 200);
+  } finally {
+    await secondRun.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
