@@ -1,19 +1,14 @@
 const express = require('express');
-const {
-  authenticate,
-  authorizeRoles,
-  requirePasswordChanged,
-} = require('../middleware/authMiddleware');
+const { authenticate, authorizeRoles } = require('../middleware/authMiddleware');
 const { ROLES } = require('../models/accountModel');
 
 function createTeacherRouter({
   authGuard = authenticate,
   roleGuard = authorizeRoles,
-  passwordGuard = requirePasswordChanged,
 } = {}) {
   const router = express.Router();
 
-  router.use(authGuard, roleGuard(ROLES.TEACHER), passwordGuard);
+  router.use(authGuard, roleGuard(ROLES.TEACHER));
 
   router.get('/dashboard', (req, res) => {
     res.status(200).json({
