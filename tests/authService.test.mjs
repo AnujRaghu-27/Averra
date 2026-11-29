@@ -123,12 +123,10 @@ async function createIsolatedTestServer() {
   const studentRouter = createStudentRouter({
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
-    passwordGuard: authMiddleware.requirePasswordChanged,
   });
   const teacherRouter = createTeacherRouter({
     authGuard: authMiddleware.authenticate,
     roleGuard: authMiddleware.authorizeRoles,
-    passwordGuard: authMiddleware.requirePasswordChanged,
   });
 
   const app = createApp({
@@ -202,28 +200,33 @@ test('Shared Institution Login supports Admin and Teacher role-based auth while 
     });
     assert.equal(accountsListRes.status, 200);
 
-    // 2 & 5. First-time Teacher credentials through Institution Login -> requiresPasswordChange=true
+    // 2 & 5. First-time Teacher credentials through Institution Login -> goes directly to Teacher Dashboard (requiresPasswordChange=false)
     const firstTeacherLogin = await mobileAuth.loginInstitution({
       identifier: 'tch-101',
       password: 'InitialTemp#101',
     });
     assert.equal(firstTeacherLogin.user.role, ROLES.TEACHER);
-    assert.equal(firstTeacherLogin.requiresPasswordChange, true);
+    assert.equal(firstTeacherLogin.requiresPasswordChange, false);
 
-    await assert.rejects(
-      () => mobileAuth.fetchTeacherDashboard(firstTeacherLogin.token),
-      (err) => err instanceof ApiError && err.status === 403 && err.code === 'PASSWORD_CHANGE_REQUIRED'
-    );
+    const initialTeacherDash = await mobileAuth.fetchTeacherDashboard(firstTeacherLogin.token);
+    assert.equal(initialTeacherDash.teacher.teacherId, 'TCH-101');
 
-    // Teacher completes mandatory password change -> subsequent login returns requiresPasswordChange=false
+    // Initial password continues working for subsequent logins until changed
+    const repeatInitialTeacherLogin = await mobileAuth.loginInstitution({
+      identifier: 'elena.rostova@averra.edu',
+      password: 'InitialTemp#101',
+    });
+    assert.equal(repeatInitialTeacherLogin.user.teacherId, 'TCH-101');
+
+    // Teacher can optionally change password anytime -> subsequent login works with updated password
     const changed = await mobileAuth.changePassword({
-      token: firstTeacherLogin.token,
+      token: repeatInitialTeacherLogin.token,
       currentPassword: 'InitialTemp#101',
       newPassword: 'TeacherUpdated#2026',
     });
     assert.equal(changed.user.mustChangePassword, false);
 
-    // 4. Returning Teacher through Institution Login -> redirects directly to Teacher Dashboard
+    // 4. Returning Teacher through Institution Login -> goes directly to Teacher Dashboard
     const teacherByEmail = await mobileAuth.loginInstitution({
       identifier: 'elena.rostova@averra.edu',
       password: 'TeacherUpdated#2026',
@@ -361,33 +364,33 @@ test('Stage 2 mobile Student authentication supports loginStudent, fetchStudentD
       password: 'stu26a0001',
     });
     assert.equal(firstLogin.user.role, ROLES.STUDENT);
-    assert.equal(firstLogin.requiresPasswordChange, true);
+    assert.equal(firstLogin.requiresPasswordChange, false);
     assert.equal('passwordHash' in firstLogin.user, false);
 
-    // 3. Before password change, fetchStudentDashboard is blocked with PASSWORD_CHANGE_REQUIRED
-    await assert.rejects(
-      () => mobileAuth.fetchStudentDashboard(firstLogin.token),
-      (err) =>
-        err instanceof ApiError &&
-        err.status === 403 &&
-        err.code === 'PASSWORD_CHANGE_REQUIRED'
-    );
+    // 3. Before changing password, Student immediately accesses fetchStudentDashboard and restores session
+    const initialStudentDash = await mobileAuth.fetchStudentDashboard(firstLogin.token);
+    assert.equal(initialStudentDash.student.studentId, 'stu26a0001');
 
-    // Restoring session via fetchCurrentUser still works so mobile can redirect to /change-password
     const firstRestore = await mobileAuth.fetchCurrentUser(firstLogin.token);
     assert.equal(firstRestore.user.role, ROLES.STUDENT);
-    assert.equal(firstRestore.user.mustChangePassword, true);
 
-    // 4. Student completes mandatory password change -> old token revoked, new token accesses Student Dashboard
+    // Initial password continues working until Student decides to change it
+    const repeatInitialLogin = await mobileAuth.loginStudent({
+      identifier: 'stu26a0001@averra.edu',
+      password: 'stu26a0001',
+    });
+    assert.equal(repeatInitialLogin.requiresPasswordChange, false);
+
+    // 4. Student optionally changes password -> old token revoked, new token accesses Student Dashboard
     const changed = await mobileAuth.changePassword({
-      token: firstLogin.token,
+      token: repeatInitialLogin.token,
       currentPassword: 'stu26a0001',
       newPassword: 'DiyaSecurePass#2026',
     });
     assert.equal(changed.user.mustChangePassword, false);
 
     await assert.rejects(
-      () => mobileAuth.fetchCurrentUser(firstLogin.token),
+      () => mobileAuth.fetchCurrentUser(repeatInitialLogin.token),
       (err) => err instanceof ApiError && err.status === 401 && err.code === 'TOKEN_REVOKED'
     );
 
@@ -466,12 +469,22 @@ test('Stage 2 mobile Student authentication supports loginStudent, fetchStudentD
   }
 });
 
-test('Stage 3 mobile Student Login UI and Student Dashboard screens wire auth flows and honest empty states', async () => {
+test('Stage 3 & optional password change UI wire direct Dashboard entry and optional Change Password', async () => {
   const projectRoot = path.resolve(import.meta.dirname, '..');
-  const [welcomeSource, studentLoginSource, studentDashboardSource] = await Promise.all([
+  const [
+    welcomeSource,
+    institutionLoginSource,
+    studentLoginSource,
+    teacherDashboardSource,
+    studentDashboardSource,
+    changePasswordSource,
+  ] = await Promise.all([
     fs.readFile(path.join(projectRoot, 'src/app/index.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/institution-login.js'), 'utf8'),
     fs.readFile(path.join(projectRoot, 'src/app/student-login.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/teacher-dashboard.js'), 'utf8'),
     fs.readFile(path.join(projectRoot, 'src/app/student-dashboard.js'), 'utf8'),
+    fs.readFile(path.join(projectRoot, 'src/app/change-password.js'), 'utf8'),
   ]);
 
   // Welcome screen connects Continue as Student -> /student-login without breaking Teacher flow
@@ -479,21 +492,27 @@ test('Stage 3 mobile Student Login UI and Student Dashboard screens wire auth fl
   assert.match(welcomeSource, /onPress=\{\(\)\s*=>\s*router\.push\('\/student-login'\)\}/);
   assert.match(welcomeSource, /onPress=\{\(\)\s*=>\s*router\.push\('\/institution-login'\)\}/);
 
-  // Student login screen uses signInStudent, handles redirects, Forgot Password notice, and no sign-up
+  // Login screens route directly to Teacher / Student Dashboards without forcing /change-password
+  assert.match(institutionLoginSource, /router\.replace\('\/teacher-dashboard'\)/);
+  assert.doesNotMatch(institutionLoginSource, /router\.replace\('\/change-password'\)/);
+
   assert.match(studentLoginSource, /signInStudent\(/);
-  assert.match(studentLoginSource, /\/change-password/);
-  assert.match(studentLoginSource, /\/student-dashboard/);
+  assert.match(studentLoginSource, /router\.replace\('\/student-dashboard'\)/);
+  assert.doesNotMatch(studentLoginSource, /router\.replace\('\/change-password'\)/);
   assert.match(studentLoginSource, /Forgot Password\?/);
   assert.match(studentLoginSource, /adminSession/);
   assert.match(studentLoginSource, /<Redirect href="\/admin-portal\/dashboard" \/>/);
-  assert.match(studentLoginSource, /'\/teacher-dashboard'/);
+  assert.match(studentLoginSource, /<Redirect href="\/teacher-dashboard" \/>/);
   assert.doesNotMatch(studentLoginSource, /\b(Sign Up|Create Account|Register)\b/i);
 
-  // Student dashboard uses verifyStudentAccess, signOutStudent, route guards, and honest empty states
+  // Dashboards allow immediate entry without password-change blocks and expose optional Change Password button
+  assert.doesNotMatch(teacherDashboardSource, /<Redirect href="\/change-password" \/>/);
+  assert.match(teacherDashboardSource, /router\.push\('\/change-password'\)/);
+
   assert.match(studentDashboardSource, /verifyStudentAccess\(/);
   assert.match(studentDashboardSource, /signOutStudent\(/);
-  assert.match(studentDashboardSource, /requiresPasswordChange/);
-  assert.match(studentDashboardSource, /<Redirect href="\/change-password" \/>/);
+  assert.doesNotMatch(studentDashboardSource, /<Redirect href="\/change-password" \/>/);
+  assert.match(studentDashboardSource, /router\.push\('\/change-password'\)/);
   assert.match(studentDashboardSource, /attendanceSummary/);
   assert.match(studentDashboardSource, /classes/);
   assert.match(studentDashboardSource, /recentAttendance/);
@@ -501,4 +520,9 @@ test('Stage 3 mobile Student Login UI and Student Dashboard screens wire auth fl
   assert.match(studentDashboardSource, /No enrolled classes yet/);
   assert.match(studentDashboardSource, /No recent attendance records/);
   assert.doesNotMatch(studentDashboardSource, />\s*\d+\s*%</);
+
+  // Change Password screen allows optional access and returns to the user's dashboard
+  assert.doesNotMatch(changePasswordSource, /if \(!activeSession\.requiresPasswordChange\)/);
+  assert.match(changePasswordSource, /completePasswordChange\(/);
+  assert.match(changePasswordSource, /router\.replace\(nextRoute\)/);
 });
