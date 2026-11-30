@@ -52,10 +52,4 @@ mobile/web-build/
 mobile/expo-env.d.ts
 mobile/.env*.local
 
-# backend
-backend/node_modules/
-backend/.env
-backend/.env.*
-!backend/.env.example
-backend/data/
 *.tmp
