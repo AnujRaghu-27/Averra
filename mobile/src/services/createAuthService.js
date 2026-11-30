@@ -1,572 +1,452 @@
-export class ApiError extends Error {
-  constructor(
-    message,
-    { status = 0, code = 'UNKNOWN_ERROR', isNetworkError = false, isTimeout = false } = {}
-  ) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.code = code;
-    this.isNetworkError = isNetworkError;
-    this.isTimeout = isTimeout;
+import { createMemoryAsyncStorage } from './local/asyncStorageClient.js';
+import { createLocalAccountStore } from './local/localAccountStore.js';
+import { createLocalAdminService } from './local/localAdminService.js';
+import { createLocalAttendanceStore } from './local/localAttendanceStore.js';
+import { createLocalAuthService } from './local/localAuthService.js';
+import {
+  DEFAULT_LOCAL_DEMO_STUDENT,
+  DEFAULT_LOCAL_DEMO_TEACHER,
+  ORIGINAL_ADMIN_IDENTITY,
+  createLocalBootstrap,
+} from './local/localBootstrap.js';
+import { createLocalStudentImportService } from './local/localImportService.js';
+import { ApiError, ROLES } from './local/localModels.js';
+import { createLocalRevocationStore } from './local/localRevocationStore.js';
+import { createLocalStudentService } from './local/localStudentService.js';
+import { createLocalTeacherService } from './local/localTeacherService.js';
+
+export { ApiError };
+
+async function readUploadBytes(fileInput) {
+  if (!fileInput) {
+    return new Uint8Array(0);
   }
+  if (fileInput.bytes instanceof Uint8Array) {
+    return fileInput.bytes;
+  }
+  if (fileInput.buffer instanceof Uint8Array) {
+    return fileInput.buffer;
+  }
+  if (fileInput.arrayBuffer instanceof ArrayBuffer) {
+    return new Uint8Array(fileInput.arrayBuffer);
+  }
+  if (typeof fileInput.text === 'string') {
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(fileInput.text);
+    }
+    const encoded = unescape(encodeURIComponent(fileInput.text));
+    const arr = new Uint8Array(encoded.length);
+    for (let i = 0; i < encoded.length; i += 1) {
+      arr[i] = encoded.charCodeAt(i);
+    }
+    return arr;
+  }
+  if (fileInput.blob && typeof fileInput.blob.arrayBuffer === 'function') {
+    return new Uint8Array(await fileInput.blob.arrayBuffer());
+  }
+  if (fileInput.file && typeof fileInput.file.arrayBuffer === 'function') {
+    return new Uint8Array(await fileInput.file.arrayBuffer());
+  }
+  if (fileInput.uri) {
+    const { File } = await import('expo-file-system');
+    const localFile = new File(fileInput.uri);
+    const bytes = await localFile.bytes();
+    return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  }
+  return new Uint8Array(0);
 }
 
+/**
+ * Creates the complete offline Averra service powered locally by AsyncStorage.
+ */
 export function createAuthService({
-  baseUrl,
-  fetchImpl = globalThis.fetch,
-  timeoutMs = 10000,
+  storage = createMemoryAsyncStorage(),
+  nowFn = () => Date.now(),
+  adminIdentity = ORIGINAL_ADMIN_IDENTITY,
+  adminConfig = null,
+  demoConfig = {
+    enabled: true,
+    teacher: DEFAULT_LOCAL_DEMO_TEACHER,
+    student: DEFAULT_LOCAL_DEMO_STUDENT,
+  },
 } = {}) {
-  if (!baseUrl) {
-    throw new Error('baseUrl is required for authService.');
-  }
+  const accountStore = createLocalAccountStore(storage);
+  const attendanceStore = createLocalAttendanceStore(storage, { nowFn });
+  const revocationStore = createLocalRevocationStore(storage);
 
-  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+  const authEngine = createLocalAuthService({
+    storage,
+    store: accountStore,
+    revocationStore,
+  });
+  const adminEngine = createLocalAdminService({ store: accountStore });
+  const importEngine = createLocalStudentImportService({ store: accountStore });
+  const teacherEngine = createLocalTeacherService({
+    accounts: accountStore,
+    attendance: attendanceStore,
+    nowFn,
+  });
+  const studentEngine = createLocalStudentService({
+    accounts: accountStore,
+    attendance: attendanceStore,
+    nowFn,
+  });
+  const bootstrap = createLocalBootstrap({
+    storage,
+    accountStore,
+    attendanceStore,
+    revocationStore,
+    adminIdentity,
+    adminConfig,
+    demoConfig,
+  });
 
-  async function executeAttempt(
-    path,
-    {
-      method = 'GET',
-      body,
-      rawBody,
-      token,
-      extraHeaders = {},
-      responseType = 'json',
-      requestTimeoutMs = timeoutMs,
-    }
-  ) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
-
-    const headers = {
-      Accept:
-        responseType === 'text'
-          ? 'text/csv, text/plain, application/json'
-          : 'application/json',
-      ...extraHeaders,
-    };
-
-    if (body !== undefined && rawBody === undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-
-    const requestBody =
-      rawBody !== undefined
-        ? rawBody
-        : body !== undefined
-          ? JSON.stringify(body)
-          : undefined;
-
-    let response;
-    try {
-      response = await fetchImpl(`${normalizedBaseUrl}${path}`, {
-        method,
-        headers,
-        body: requestBody,
-        signal: controller.signal,
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      const timedOut = error?.name === 'AbortError';
-      throw new ApiError(
-        timedOut
-          ? 'Request timed out while contacting the Averra server. Please try again.'
-          : 'Unable to reach the Averra server. Please check your connection and try again.',
-        {
-          status: 0,
-          code: timedOut ? 'TIMEOUT_ERROR' : 'NETWORK_ERROR',
-          isNetworkError: true,
-          isTimeout: timedOut,
-        }
-      );
-    }
-
-    clearTimeout(timer);
-
-    if (!response.ok) {
-      let errorPayload = null;
-      try {
-        errorPayload = await response.json();
-      } catch {
-        errorPayload = null;
-      }
-
-      const errorMessage =
-        errorPayload?.error?.message ||
-        `Request failed with status ${response.status}.`;
-      const errorCode = errorPayload?.error?.code || 'API_ERROR';
-
-      throw new ApiError(errorMessage, {
-        status: response.status,
-        code: errorCode,
-        isNetworkError: false,
-      });
-    }
-
-    if (responseType === 'text') {
-      const text = await response.text();
-      const disposition = response.headers?.get?.('content-disposition') || '';
-      const nameMatch = /filename="([^"]+)"/i.exec(disposition);
-      return {
-        text,
-        fileName: nameMatch ? nameMatch[1] : 'averra-export.csv',
-      };
-    }
-
-    let payload = null;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-
-    return payload;
-  }
-
-  async function request(path, options = {}) {
-    const method = (options.method || 'GET').toUpperCase();
-    // Safe GET requests retry once automatically on transient network/timeout glitches.
-    const maxRetries =
-      typeof options.retries === 'number'
-        ? options.retries
-        : method === 'GET'
-          ? 1
-          : 0;
-
-    let lastError;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      try {
-        return await executeAttempt(path, options);
-      } catch (error) {
-        lastError = error;
-        const canRetry = Boolean(error?.isNetworkError) && attempt < maxRetries;
-        if (!canRetry) {
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-    }
-
-    throw lastError;
+  async function ready() {
+    return bootstrap.ensureInitialized();
   }
 
   return {
-    baseUrl: normalizedBaseUrl,
-    loginInstitution({ identifier, password }) {
-      return request('/api/auth/institution/login', {
-        method: 'POST',
-        body: { identifier, password },
+    storageMode: 'async-storage',
+    // Expose internal local stores for diagnostic/testing inspection without any network layer.
+    _local: {
+      accountStore,
+      attendanceStore,
+      revocationStore,
+      ensureInitialized: ready,
+      resetDemoEnvironment: () => bootstrap.resetDemoEnvironment(),
+    },
+
+    async resetDemoData(token) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return bootstrap.resetDemoEnvironment();
+    },
+
+    // --- Authentication ---
+    async loginInstitution({ identifier, password }) {
+      await ready();
+      return authEngine.loginInstitution({ identifier, password });
+    },
+    async loginTeacher({ identifier, email, password }) {
+      await ready();
+      return authEngine.loginWithRole({
+        identifier,
+        email,
+        password,
+        expectedRole: ROLES.TEACHER,
       });
     },
-    loginTeacher({ identifier, email, password }) {
-      return request('/api/auth/teacher/login', {
-        method: 'POST',
-        body: { identifier, email, password },
+    async loginStudent({ identifier, email, password }) {
+      await ready();
+      return authEngine.loginWithRole({
+        identifier,
+        email,
+        password,
+        expectedRole: ROLES.STUDENT,
       });
     },
-    loginStudent({ identifier, email, password }) {
-      return request('/api/auth/student/login', {
-        method: 'POST',
-        body: { identifier, email, password },
+    async loginAdmin({ identifier, email, password }) {
+      await ready();
+      return authEngine.loginWithRole({
+        identifier,
+        email,
+        password,
+        expectedRole: ROLES.ADMIN,
       });
     },
-    loginAdmin({ identifier, email, password }) {
-      return request('/api/auth/admin/login', {
-        method: 'POST',
-        body: { identifier, email, password },
+    async fetchCurrentUser(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token);
+      return { user: sanitizedUser };
+    },
+    async changePassword({ token, currentPassword, newPassword }) {
+      await ready();
+      return authEngine.changePassword(token, { currentPassword, newPassword });
+    },
+    async logout(token) {
+      await ready();
+      return authEngine.logout(token);
+    },
+
+    // --- Admin Portal ---
+    async fetchAdminDashboard(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.getDashboardSummary(sanitizedUser);
+    },
+    async fetchAdminSettings(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.getAdminSettings(sanitizedUser);
+    },
+    async updateAdminProfile(token, { name, email }) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.updateAdminProfile({
+        adminId: sanitizedUser.id,
+        name,
+        email,
       });
     },
-    fetchCurrentUser(token) {
-      return request('/api/auth/me', {
-        method: 'GET',
-        token,
+    async fetchAdminTeachers(token, { search = '', status = 'all' } = {}) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.listTeachers({ search, status });
+    },
+    async createAdminTeacher(token, { name, teacherId, email, password }) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.createTeacher({ name, teacherId, email, password });
+    },
+    async fetchAdminTeacherDetails(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.getTeacherById(accountId);
+    },
+    async activateAdminTeacher(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.updateAccountStatus({
+        accountId,
+        status: 'active',
+        expectedRole: ROLES.TEACHER,
       });
     },
-    fetchAdminDashboard(token) {
-      return request('/api/admin/dashboard', {
-        method: 'GET',
-        token,
+    async deactivateAdminTeacher(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.updateAccountStatus({
+        accountId,
+        status: 'inactive',
+        expectedRole: ROLES.TEACHER,
       });
     },
-    fetchAdminSettings(token) {
-      return request('/api/admin/settings', {
-        method: 'GET',
-        token,
-      });
-    },
-    updateAdminProfile(token, { name, email }) {
-      return request('/api/admin/profile', {
-        method: 'PATCH',
-        token,
-        body: { name, email },
-      });
-    },
-    fetchAdminTeachers(token, { search = '', status = 'all' } = {}) {
-      const params = new URLSearchParams();
-      if (search && search.trim()) {
-        params.set('search', search.trim());
-      }
-      if (status && status !== 'all') {
-        params.set('status', status);
-      }
-      const query = params.toString();
-      return request(`/api/admin/teachers${query ? `?${query}` : ''}`, {
-        method: 'GET',
-        token,
-      });
-    },
-    createAdminTeacher(token, { name, teacherId, email, password }) {
-      return request('/api/admin/teachers', {
-        method: 'POST',
-        token,
-        body: { name, teacherId, email, password },
-      });
-    },
-    fetchAdminTeacherDetails(token, accountId) {
-      return request(`/api/admin/teachers/${encodeURIComponent(accountId)}`, {
-        method: 'GET',
-        token,
-      });
-    },
-    activateAdminTeacher(token, accountId) {
-      return request(`/api/admin/teachers/${encodeURIComponent(accountId)}/activate`, {
-        method: 'PATCH',
-        token,
-      });
-    },
-    deactivateAdminTeacher(token, accountId) {
-      return request(`/api/admin/teachers/${encodeURIComponent(accountId)}/deactivate`, {
-        method: 'PATCH',
-        token,
-      });
-    },
-    resetAdminTeacherPassword(token, accountId, payload) {
+    async resetAdminTeacherPassword(token, accountId, payload) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
       const resolvedPassword =
         typeof payload === 'string' ? payload : payload?.newPassword;
-      return request(
-        `/api/admin/teachers/${encodeURIComponent(accountId)}/reset-password`,
-        {
-          method: 'POST',
-          token,
-          body: { newPassword: resolvedPassword },
-        }
-      );
-    },
-    fetchAdminStudents(token, { search = '', status = 'all', page = 1, limit = 25 } = {}) {
-      const params = new URLSearchParams();
-      if (search && search.trim()) {
-        params.set('search', search.trim());
-      }
-      if (status && status !== 'all') {
-        params.set('status', status);
-      }
-      if (page) {
-        params.set('page', String(page));
-      }
-      if (limit) {
-        params.set('limit', String(limit));
-      }
-      const query = params.toString();
-      return request(`/api/admin/students${query ? `?${query}` : ''}`, {
-        method: 'GET',
-        token,
+      return adminEngine.resetAccountPassword({
+        accountId,
+        newPassword: resolvedPassword,
+        expectedRole: ROLES.TEACHER,
       });
     },
-    createAdminStudent(token, { name }) {
-      return request('/api/admin/students', {
-        method: 'POST',
-        token,
-        body: { name },
+    async fetchAdminStudents(
+      token,
+      { search = '', status = 'all', page = 1, limit = 25 } = {}
+    ) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.listStudents({ search, status, page, limit });
+    },
+    async createAdminStudent(token, { name, year, series } = {}) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.createStudent({ name, year, series });
+    },
+    async fetchAdminStudentDetails(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.getStudentById(accountId);
+    },
+    async activateAdminStudent(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.updateAccountStatus({
+        accountId,
+        status: 'active',
+        expectedRole: ROLES.STUDENT,
       });
     },
-    fetchAdminStudentDetails(token, accountId) {
-      return request(`/api/admin/students/${encodeURIComponent(accountId)}`, {
-        method: 'GET',
-        token,
+    async deactivateAdminStudent(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.updateAccountStatus({
+        accountId,
+        status: 'inactive',
+        expectedRole: ROLES.STUDENT,
       });
     },
-    activateAdminStudent(token, accountId) {
-      return request(`/api/admin/students/${encodeURIComponent(accountId)}/activate`, {
-        method: 'PATCH',
-        token,
+    async resetAdminStudentPassword(token, accountId) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return adminEngine.resetStudentPassword(accountId);
+    },
+    async extractBulkStudentImport(token, fileInput) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      const bytes = await readUploadBytes(fileInput);
+      return importEngine.extractAndValidateFile({
+        originalName: fileInput?.name || '',
+        mimeType: fileInput?.mimeType || fileInput?.type || '',
+        bytes,
       });
     },
-    deactivateAdminStudent(token, accountId) {
-      return request(`/api/admin/students/${encodeURIComponent(accountId)}/deactivate`, {
-        method: 'PATCH',
-        token,
+    async validateBulkStudentImport(token, { records }) {
+      await ready();
+      await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return importEngine.validateRecords(records);
+    },
+    async commitBulkStudentImport(token, { records, idempotencyKey }) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return importEngine.commitImport({
+        records,
+        adminUser: sanitizedUser,
+        idempotencyKey,
       });
     },
-    resetAdminStudentPassword(token, accountId) {
-      return request(
-        `/api/admin/students/${encodeURIComponent(accountId)}/reset-password`,
-        {
-          method: 'POST',
-          token,
-        }
-      );
+    async downloadBulkImportReport(token, reportId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return importEngine.getTemporaryReportCsv(reportId, sanitizedUser.id);
     },
-    extractBulkStudentImport(token, fileInput) {
-      const formData = new FormData();
-      if (fileInput?.blob) {
-        formData.append('file', fileInput.blob, fileInput.name);
-      } else {
-        formData.append('file', {
-          uri: fileInput.uri,
-          name: fileInput.name,
-          type: fileInput.mimeType || 'application/octet-stream',
-        });
-      }
-
-      return request('/api/admin/students/import/extract', {
-        method: 'POST',
-        token,
-        rawBody: formData,
-        requestTimeoutMs: 60000,
-      });
-    },
-    validateBulkStudentImport(token, { records }) {
-      return request('/api/admin/students/import/validate', {
-        method: 'POST',
-        token,
-        body: { records },
-        requestTimeoutMs: 30000,
-      });
-    },
-    commitBulkStudentImport(token, { records, idempotencyKey }) {
-      return request('/api/admin/students/import/commit', {
-        method: 'POST',
-        token,
-        body: { records, idempotencyKey },
-        requestTimeoutMs: 60000,
-      });
-    },
-    downloadBulkImportReport(token, reportId) {
-      return request(
-        `/api/admin/students/import/reports/${encodeURIComponent(reportId)}`,
-        {
-          method: 'GET',
-          token,
-          responseType: 'text',
-        }
-      );
-    },
-    clearBulkImportReport(token, reportId) {
-      return request(
-        `/api/admin/students/import/reports/${encodeURIComponent(reportId)}`,
-        {
-          method: 'DELETE',
-          token,
-        }
-      );
+    async clearBulkImportReport(token, reportId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.ADMIN]);
+      return importEngine.clearTemporaryReport(reportId, sanitizedUser.id);
     },
 
     // --- Teacher Portal ---
-    fetchTeacherDashboard(token) {
-      return request('/api/teacher/dashboard', {
-        method: 'GET',
-        token,
+    async fetchTeacherDashboard(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.getDashboardSummary(sanitizedUser);
+    },
+    async fetchTeacherClasses(token, { status = 'all', search = '' } = {}) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.listClasses(sanitizedUser, { status, search });
+    },
+    async createTeacherClass(token, { subjectName, topic }) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.createClass(sanitizedUser, { subjectName, topic });
+    },
+    async fetchTeacherClassDetails(token, classId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.getClassDetails(sanitizedUser, classId);
+    },
+    async updateTeacherClass(token, classId, updates) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.updateClass(sanitizedUser, classId, updates);
+    },
+    async deleteTeacherClass(token, classId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.deleteClass(sanitizedUser, classId);
+    },
+    async startTeacherAttendanceSession(
+      token,
+      classId,
+      { rotationIntervalSeconds = 30 } = {}
+    ) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.startAttendanceSession(sanitizedUser, classId, {
+        rotationIntervalSeconds,
       });
     },
-    fetchTeacherClasses(token, { status = 'all', search = '' } = {}) {
-      const params = new URLSearchParams();
-      if (status && status !== 'all') {
-        params.set('status', status);
-      }
-      if (search && search.trim()) {
-        params.set('search', search.trim());
-      }
-      const query = params.toString();
-      return request(`/api/teacher/classes${query ? `?${query}` : ''}`, {
-        method: 'GET',
-        token,
-      });
+    async fetchTeacherSessionDetails(token, sessionId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.getSessionDetails(sanitizedUser, sessionId);
     },
-    createTeacherClass(token, { subjectName, topic }) {
-      return request('/api/teacher/classes', {
-        method: 'POST',
-        token,
-        body: { subjectName, topic },
-      });
+    async rotateTeacherSessionCode(token, sessionId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.rotateSessionCode(sanitizedUser, sessionId);
     },
-    fetchTeacherClassDetails(token, classId) {
-      return request(`/api/teacher/classes/${encodeURIComponent(classId)}`, {
-        method: 'GET',
-        token,
-      });
+    async endTeacherAttendanceSession(token, sessionId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.endAttendanceSession(sanitizedUser, sessionId);
     },
-    updateTeacherClass(token, classId, updates) {
-      return request(`/api/teacher/classes/${encodeURIComponent(classId)}`, {
-        method: 'PATCH',
-        token,
-        body: updates,
-      });
-    },
-    deleteTeacherClass(token, classId) {
-      return request(`/api/teacher/classes/${encodeURIComponent(classId)}`, {
-        method: 'DELETE',
-        token,
-      });
-    },
-    startTeacherAttendanceSession(token, classId, { rotationIntervalSeconds = 30 } = {}) {
-      return request(
-        `/api/teacher/classes/${encodeURIComponent(classId)}/sessions`,
-        {
-          method: 'POST',
-          token,
-          body: { rotationIntervalSeconds },
-        }
+    async correctTeacherAttendanceRecord(
+      token,
+      sessionId,
+      studentId,
+      { status, reason }
+    ) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.correctAttendanceRecord(
+        sanitizedUser,
+        sessionId,
+        studentId,
+        { status, reason }
       );
     },
-    fetchTeacherSessionDetails(token, sessionId) {
-      return request(
-        `/api/teacher/attendance-sessions/${encodeURIComponent(sessionId)}`,
-        {
-          method: 'GET',
-          token,
-        }
-      );
+    async fetchTeacherClassReport(token, classId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.getClassAttendanceReport(sanitizedUser, classId);
     },
-    rotateTeacherSessionCode(token, sessionId) {
-      return request(
-        `/api/teacher/attendance-sessions/${encodeURIComponent(sessionId)}/rotate`,
-        {
-          method: 'POST',
-          token,
-        }
-      );
-    },
-    endTeacherAttendanceSession(token, sessionId) {
-      return request(
-        `/api/teacher/attendance-sessions/${encodeURIComponent(sessionId)}/end`,
-        {
-          method: 'POST',
-          token,
-        }
-      );
-    },
-    correctTeacherAttendanceRecord(token, sessionId, studentId, { status, reason }) {
-      return request(
-        `/api/teacher/attendance-sessions/${encodeURIComponent(sessionId)}/records/${encodeURIComponent(studentId)}`,
-        {
-          method: 'PATCH',
-          token,
-          body: { status, reason },
-        }
-      );
-    },
-    fetchTeacherClassReport(token, classId) {
-      return request(
-        `/api/teacher/classes/${encodeURIComponent(classId)}/reports`,
-        {
-          method: 'GET',
-          token,
-        }
-      );
-    },
-    downloadTeacherClassReportCsv(token, classId) {
-      return request(
-        `/api/teacher/classes/${encodeURIComponent(classId)}/reports?format=csv`,
-        {
-          method: 'GET',
-          token,
-          responseType: 'text',
-        }
-      );
-    },
-    fetchTeacherNotifications(token) {
-      return request('/api/teacher/notifications', {
-        method: 'GET',
-        token,
+    async downloadTeacherClassReportCsv(token, classId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      const result = await teacherEngine.getClassAttendanceReport(sanitizedUser, classId, {
+        format: 'csv',
       });
+      return {
+        text: result.csv,
+        fileName: result.fileName,
+      };
     },
-    markTeacherNotificationsRead(token, notificationIds = null) {
-      return request('/api/teacher/notifications/read', {
-        method: 'POST',
-        token,
-        body: { notificationIds },
-      });
+    async fetchTeacherNotifications(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.getNotifications(sanitizedUser);
+    },
+    async markTeacherNotificationsRead(token, notificationIds = null) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.TEACHER]);
+      return teacherEngine.markNotificationsRead(sanitizedUser, notificationIds);
     },
 
     // --- Student Portal ---
-    fetchStudentDashboard(token) {
-      return request('/api/student/dashboard', {
-        method: 'GET',
-        token,
-      });
+    async fetchStudentDashboard(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.getDashboard(sanitizedUser);
     },
-    fetchStudentClasses(token) {
-      return request('/api/student/classes', {
-        method: 'GET',
-        token,
-      });
+    async fetchStudentClasses(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.listAvailableClasses(sanitizedUser);
     },
-    fetchStudentClassDetails(token, classId) {
-      return request(`/api/student/classes/${encodeURIComponent(classId)}`, {
-        method: 'GET',
-        token,
-      });
+    async fetchStudentClassDetails(token, classId) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.getClassDetails(sanitizedUser, classId);
     },
-    fetchStudentActiveSessions(token) {
-      return request('/api/student/attendance-sessions/active', {
-        method: 'GET',
-        token,
-      });
+    async fetchStudentActiveSessions(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.getActiveSessions(sanitizedUser);
     },
-    markStudentAttendance(token, sessionId, { code }) {
-      return request(
-        `/api/student/attendance-sessions/${encodeURIComponent(sessionId)}/mark`,
-        {
-          method: 'POST',
-          token,
-          body: { code },
-        }
-      );
+    async markStudentAttendance(token, sessionId, { code }) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.markAttendance(sanitizedUser, sessionId, { code });
     },
-    fetchStudentAttendanceHistory(token, { classId = '', status = 'all' } = {}) {
-      const params = new URLSearchParams();
-      if (classId) {
-        params.set('classId', classId);
-      }
-      if (status && status !== 'all') {
-        params.set('status', status);
-      }
-      const query = params.toString();
-      return request(`/api/student/attendance${query ? `?${query}` : ''}`, {
-        method: 'GET',
-        token,
-      });
+    async fetchStudentAttendanceHistory(token, { classId = '', status = 'all' } = {}) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.getAttendanceHistory(sanitizedUser, { classId, status });
     },
-    fetchStudentNotifications(token) {
-      return request('/api/student/notifications', {
-        method: 'GET',
-        token,
-      });
+    async fetchStudentNotifications(token) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.getNotifications(sanitizedUser);
     },
-    markStudentNotificationsRead(token, notificationIds = null) {
-      return request('/api/student/notifications/read', {
-        method: 'POST',
-        token,
-        body: { notificationIds },
-      });
-    },
-
-    changePassword({ token, currentPassword, newPassword }) {
-      return request('/api/auth/change-password', {
-        method: 'POST',
-        token,
-        body: { currentPassword, newPassword },
-      });
-    },
-    logout(token) {
-      return request('/api/auth/logout', {
-        method: 'POST',
-        token,
-      });
+    async markStudentNotificationsRead(token, notificationIds = null) {
+      await ready();
+      const { sanitizedUser } = await authEngine.authenticateToken(token, [ROLES.STUDENT]);
+      return studentEngine.markNotificationsRead(sanitizedUser, notificationIds);
     },
   };
 }

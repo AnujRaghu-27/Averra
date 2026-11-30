@@ -586,7 +586,7 @@ export default function AdminStudentManagementScreen() {
                 <View style={styles.autoIdBanner}>
                   <Text style={styles.autoIdTitle}>Auto-Generated Credentials</Text>
                   <Text style={styles.autoIdText}>
-                    Student ID (stuYYaNNNN) and initial password will be generated automatically on the server.
+                    Student ID (stuYYaNNNN) and initial password are generated automatically on this device.
                   </Text>
                 </View>
 

@@ -22,7 +22,13 @@ import { useAuth } from '../context/AuthContext';
 
 export default function InstitutionLoginScreen() {
   const router = useRouter();
-  const { session, studentSession, adminSession, isRestoring, signInInstitution } = useAuth();
+  const {
+    session,
+    studentSession,
+    adminSession,
+    isRestoring,
+    signInInstitution,
+  } = useAuth();
   const { height, width } = useWindowDimensions();
   const isCompact = height < 720;
   const horizontalPadding = width < 375 ? SPACING.md + 4 : SPACING.lg;

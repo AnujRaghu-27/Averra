@@ -43,8 +43,8 @@ export function AuthProvider({ children }) {
   const restoreSessions = useCallback(async () => {
     setRestoreError('');
 
-    // 1. Restore Admin session separately and verify Admin role with backend.
     try {
+      // 1. Restore Admin session separately and verify Admin role against local storage.
       const storedAdminToken = await sessionStorage.getAdminToken();
       if (storedAdminToken) {
         try {
@@ -70,7 +70,7 @@ export function AuthProvider({ children }) {
         }
       }
 
-      // 2. Restore Student session separately and verify Student role/status with backend.
+      // 2. Restore Student session separately and verify Student role/status against local storage.
       const storedStudentToken = await sessionStorage.getStudentToken();
       if (storedStudentToken) {
         try {
@@ -240,7 +240,7 @@ export function AuthProvider({ children }) {
 
   /**
    * Shared Institution login for Admins and Teachers.
-   * Role is strictly determined by the authenticated backend response.
+   * Role is strictly determined by the authenticated local account record.
    */
   const signInInstitution = useCallback(
     async ({ identifier, password }) => {

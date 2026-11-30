@@ -81,7 +81,7 @@ export default function StudentDashboardScreen() {
       } catch (error) {
         if (error?.isNetworkError) {
           setVerificationError(
-            error.message || 'Unable to reach the Averra server.'
+            error.message || 'Unable to verify local Student session.'
           );
         } else if (
           error?.code !== 'PASSWORD_CHANGE_REQUIRED' &&

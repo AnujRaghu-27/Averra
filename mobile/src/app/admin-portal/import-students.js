@@ -741,7 +741,7 @@ export default function AdminBulkStudentImportScreen() {
                 <View style={styles.infoNoteBox}>
                   <Text style={styles.infoNoteTitle}>Automatic Credential Allocation</Text>
                   <Text style={styles.infoNoteText}>
-                    Full Name is extracted for each student. Student IDs (stuYYaNNNN), institutional emails (@averra.edu), and hashed initial passwords are generated automatically on the server.
+                    Full Name is extracted locally for each student. Student IDs (stuYYaNNNN), institutional emails (@averra.edu), and hashed initial passwords are generated automatically on this device.
                   </Text>
                 </View>
 

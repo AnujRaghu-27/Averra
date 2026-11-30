@@ -86,7 +86,7 @@ export default function AdminDashboardScreen() {
       } catch (error) {
         if (error?.isNetworkError) {
           setVerificationError(
-            error.message || 'Unable to verify Admin session with server.'
+            error.message || 'Unable to verify local Admin session.'
           );
         } else if (error?.status !== 401 && error?.status !== 403) {
           setVerificationError(

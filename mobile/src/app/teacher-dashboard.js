@@ -99,7 +99,7 @@ export default function TeacherDashboardScreen() {
       } catch (error) {
         if (error?.isNetworkError) {
           setVerificationError(
-            error.message || 'Unable to verify session with server.'
+            error.message || 'Unable to verify local Teacher session.'
           );
         } else if (error?.status !== 401 && error?.status !== 403) {
           setVerificationError(
